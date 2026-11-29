@@ -7,23 +7,7 @@
 /* Registry parameter table: an empty table (zeroed sentinel = end of list). */
 nv_parm_t nv_parms[] = {{0}};
 
-/* Console/printf plumbing — real routing comes with the console (see os_print.c).
- * Kept as no-ops so the link is clean and early bring-up doesn't fault. */
-int nv_printf(NvU32 debuglevel, const char *printf_format, ...)
-{
-    (void)debuglevel;
-    (void)printf_format;
-    return 0;
-}
-
-int nv_dev_vprintf(struct nv_state_t *nv, NV_LOG_LEVEL level, const char *format, va_list ap)
-{
-    (void)nv;
-    (void)level;
-    (void)format;
-    (void)ap;
-    return 0;
-}
+/* nv_printf / nv_dev_vprintf are implemented for real in os/os_print.c. */
 
 NvU32 nv_get_dev_minor(nv_state_t *nv)
 {

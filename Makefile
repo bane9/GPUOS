@@ -36,25 +36,35 @@ LIBS    := -lgnuefi -lefi
 # relocatable PIC object (RM core + UVM + our os_* layer + stubs).
 DRIVER  := driver/build/gpuos-nvidia.o
 
+SRCS  := $(wildcard $(SRCDIR)/*.c)
+ASRCS := $(wildcard $(SRCDIR)/*.S)
+OBJS  := $(patsubst $(SRCDIR)/%.c,$(BUILDDIR)/%.o,$(SRCS)) \
+         $(patsubst $(SRCDIR)/%.S,$(BUILDDIR)/%.o,$(ASRCS))
+
 all: $(BUILDDIR)/$(NAME).img
 
 $(BUILDDIR):
 	mkdir -p $(BUILDDIR)
 
-# Compile C -> object
-$(BUILDDIR)/$(NAME).o: $(SRCDIR)/main.c | $(BUILDDIR)
+# Compile each src/*.c -> object
+$(BUILDDIR)/%.o: $(SRCDIR)/%.c | $(BUILDDIR)
 	gcc $(CFLAGS) -c $< -o $@
 
-# Build the statically-linked NVIDIA driver object.
+# Assemble each src/*.S -> object
+$(BUILDDIR)/%.o: $(SRCDIR)/%.S | $(BUILDDIR)
+	gcc $(CFLAGS) -c $< -o $@
+
+# Build the statically-linked NVIDIA driver object. Always delegate so driver/
+# source changes are picked up (driver/Makefile decides what actually rebuilds).
+.PHONY: $(DRIVER) driver
 $(DRIVER):
 	$(MAKE) -C driver
 
-.PHONY: driver
 driver: $(DRIVER)
 
 # Link into a shared object (app + driver).
-$(BUILDDIR)/$(NAME).so: $(BUILDDIR)/$(NAME).o $(DRIVER)
-	ld $(LDFLAGS) $(BUILDDIR)/$(NAME).o $(DRIVER) -o $@ $(LIBS)
+$(BUILDDIR)/$(NAME).so: $(OBJS) $(DRIVER)
+	ld $(LDFLAGS) $(OBJS) $(DRIVER) -o $@ $(LIBS)
 
 # Convert ELF shared object -> PE32+ EFI application.
 # .got/.got.plt are required because the driver is position-independent.

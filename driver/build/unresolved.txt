@@ -1,1 +1,9 @@
 _GLOBAL_OFFSET_TABLE_
+gpuos_alloc
+gpuos_alloc_pages
+gpuos_free
+gpuos_free_pages
+gpuos_phys_to_virt
+gpuos_stall_us
+gpuos_time_ns
+gpuos_virt_to_phys

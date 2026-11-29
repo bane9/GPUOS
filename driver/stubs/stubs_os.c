@@ -2,31 +2,6 @@
 #include "os-interface.h"
 #include "stub_trace.h"
 
-NV_STATUS os_acquire_mutex(void *)
-{
-    STUB_TRACE("os_acquire_mutex");
-    return NV_ERR_NOT_SUPPORTED;
-}
-NV_STATUS os_acquire_rwlock_read(void *)
-{
-    STUB_TRACE("os_acquire_rwlock_read");
-    return NV_ERR_NOT_SUPPORTED;
-}
-NV_STATUS os_acquire_rwlock_write(void *)
-{
-    STUB_TRACE("os_acquire_rwlock_write");
-    return NV_ERR_NOT_SUPPORTED;
-}
-NV_STATUS os_acquire_semaphore(void *)
-{
-    STUB_TRACE("os_acquire_semaphore");
-    return NV_ERR_NOT_SUPPORTED;
-}
-NvU64 os_acquire_spinlock(void *)
-{
-    STUB_TRACE("os_acquire_spinlock");
-    return (NvU64)0;
-}
 void os_add_record_for_crashLog(void *, NvU32)
 {
     STUB_TRACE("os_add_record_for_crashLog");
@@ -36,44 +11,10 @@ NV_STATUS os_allocate_temporary_file(void **, NvU64)
     STUB_TRACE("os_allocate_temporary_file");
     return NV_ERR_NOT_SUPPORTED;
 }
-NV_STATUS os_alloc_mem(void **, NvU64)
-{
-    STUB_TRACE("os_alloc_mem");
-    return NV_ERR_NOT_SUPPORTED;
-}
-NV_STATUS os_alloc_mutex(void **)
-{
-    STUB_TRACE("os_alloc_mutex");
-    return NV_ERR_NOT_SUPPORTED;
-}
-NV_STATUS os_alloc_pages_node(NvS32, NvU32, NvU32, NvU64 *)
-{
-    STUB_TRACE("os_alloc_pages_node");
-    return NV_ERR_NOT_SUPPORTED;
-}
-void *os_alloc_rwlock(void)
-{
-    STUB_TRACE("os_alloc_rwlock");
-    return (void *)0;
-}
-void *os_alloc_semaphore(NvU32)
-{
-    STUB_TRACE("os_alloc_semaphore");
-    return (void *)0;
-}
-NV_STATUS os_alloc_spinlock(void **)
-{
-    STUB_TRACE("os_alloc_spinlock");
-    return NV_ERR_NOT_SUPPORTED;
-}
 NV_STATUS os_alloc_wait_queue(os_wait_queue **)
 {
     STUB_TRACE("os_alloc_wait_queue");
     return NV_ERR_NOT_SUPPORTED;
-}
-void os_bug_check(NvU32, const char *)
-{
-    STUB_TRACE("os_bug_check");
 }
 NV_STATUS os_call_vgpu_vfio(void *, NvU32)
 {
@@ -112,21 +53,6 @@ void os_close_file(void *)
 {
     STUB_TRACE("os_close_file");
 }
-NV_STATUS os_cond_acquire_mutex(void *)
-{
-    STUB_TRACE("os_cond_acquire_mutex");
-    return NV_ERR_NOT_SUPPORTED;
-}
-NV_STATUS os_cond_acquire_rwlock_read(void *)
-{
-    STUB_TRACE("os_cond_acquire_rwlock_read");
-    return NV_ERR_NOT_SUPPORTED;
-}
-NV_STATUS os_cond_acquire_rwlock_write(void *)
-{
-    STUB_TRACE("os_cond_acquire_rwlock_write");
-    return NV_ERR_NOT_SUPPORTED;
-}
 NV_STATUS os_cond_acquire_semaphore(void *)
 {
     STUB_TRACE("os_cond_acquire_semaphore");
@@ -140,24 +66,6 @@ NvU32 os_count_tail_pages(NvU64 address)
 void os_dbg_breakpoint(void)
 {
     STUB_TRACE("os_dbg_breakpoint");
-}
-void os_dbg_init(void)
-{
-    STUB_TRACE("os_dbg_init");
-}
-void os_dbg_set_level(NvU32)
-{
-    STUB_TRACE("os_dbg_set_level");
-}
-NV_STATUS os_delay(NvU32)
-{
-    STUB_TRACE("os_delay");
-    return NV_ERR_NOT_SUPPORTED;
-}
-NV_STATUS os_delay_us(NvU32)
-{
-    STUB_TRACE("os_delay_us");
-    return NV_ERR_NOT_SUPPORTED;
 }
 void os_delete_record_for_crashLog(void *)
 {
@@ -202,10 +110,6 @@ void os_dmem_cgroup_unregister_region(void *region, void *prechargePool, NvU64 p
 {
     STUB_TRACE("os_dmem_cgroup_unregister_region");
 }
-void os_dump_stack(void)
-{
-    STUB_TRACE("os_dump_stack");
-}
 void os_enable_console_access(void)
 {
     STUB_TRACE("os_enable_console_access");
@@ -220,15 +124,6 @@ NV_STATUS os_find_ns_pid(void *pid_info, NvU32 *ns_pid)
     STUB_TRACE("os_find_ns_pid");
     return NV_ERR_NOT_SUPPORTED;
 }
-NV_STATUS os_flush_cpu_cache_all(void)
-{
-    STUB_TRACE("os_flush_cpu_cache_all");
-    return NV_ERR_NOT_SUPPORTED;
-}
-void os_flush_cpu_write_combine_buffer(void)
-{
-    STUB_TRACE("os_flush_cpu_write_combine_buffer");
-}
 NV_STATUS os_flush_user_cache(void)
 {
     STUB_TRACE("os_flush_user_cache");
@@ -239,26 +134,6 @@ NV_STATUS os_flush_work_queue(struct os_work_queue *, NvBool)
     STUB_TRACE("os_flush_work_queue");
     return NV_ERR_NOT_SUPPORTED;
 }
-void os_free_mem(void *)
-{
-    STUB_TRACE("os_free_mem");
-}
-void os_free_mutex(void *)
-{
-    STUB_TRACE("os_free_mutex");
-}
-void os_free_rwlock(void *)
-{
-    STUB_TRACE("os_free_rwlock");
-}
-void os_free_semaphore(void *)
-{
-    STUB_TRACE("os_free_semaphore");
-}
-void os_free_spinlock(void *)
-{
-    STUB_TRACE("os_free_spinlock");
-}
 void os_free_wait_queue(os_wait_queue *)
 {
     STUB_TRACE("os_free_wait_queue");
@@ -268,25 +143,10 @@ NV_STATUS os_get_acpi_rsdp_from_uefi(NvU32 *)
     STUB_TRACE("os_get_acpi_rsdp_from_uefi");
     return NV_ERR_NOT_SUPPORTED;
 }
-NvU32 os_get_cpu_count(void)
-{
-    STUB_TRACE("os_get_cpu_count");
-    return (NvU32)0;
-}
 NvU64 os_get_cpu_frequency(void)
 {
     STUB_TRACE("os_get_cpu_frequency");
     return (NvU64)0;
-}
-NvU32 os_get_cpu_number(void)
-{
-    STUB_TRACE("os_get_cpu_number");
-    return (NvU32)0;
-}
-NvU32 os_get_current_process(void)
-{
-    STUB_TRACE("os_get_current_process");
-    return (NvU32)0;
 }
 NvU32 os_get_current_process_flags(void)
 {
@@ -296,11 +156,6 @@ NvU32 os_get_current_process_flags(void)
 void os_get_current_process_name(char *, NvU32)
 {
     STUB_TRACE("os_get_current_process_name");
-}
-NV_STATUS os_get_current_thread(NvU64 *)
-{
-    STUB_TRACE("os_get_current_thread");
-    return NV_ERR_NOT_SUPPORTED;
 }
 NV_STATUS os_get_euid(NvU32 *)
 {
@@ -322,16 +177,6 @@ NvU64 os_get_max_user_va(void)
     STUB_TRACE("os_get_max_user_va");
     return (NvU64)0;
 }
-NvU64 os_get_monotonic_tick_resolution_ns(void)
-{
-    STUB_TRACE("os_get_monotonic_tick_resolution_ns");
-    return (NvU64)0;
-}
-NvU64 os_get_monotonic_time_ns(void)
-{
-    STUB_TRACE("os_get_monotonic_time_ns");
-    return (NvU64)0;
-}
 NvU64 os_get_monotonic_time_ns_hr(void)
 {
     STUB_TRACE("os_get_monotonic_time_ns_hr");
@@ -340,11 +185,6 @@ NvU64 os_get_monotonic_time_ns_hr(void)
 NV_STATUS os_get_numa_node_memory_usage(NvS32, NvU64 *, NvU64 *)
 {
     STUB_TRACE("os_get_numa_node_memory_usage");
-    return NV_ERR_NOT_SUPPORTED;
-}
-NV_STATUS os_get_page(NvU64 address)
-{
-    STUB_TRACE("os_get_page");
     return NV_ERR_NOT_SUPPORTED;
 }
 NvU32 os_get_page_refcount(NvU64 address)
@@ -357,11 +197,6 @@ void *os_get_pid_info(void)
     STUB_TRACE("os_get_pid_info");
     return (void *)0;
 }
-NV_STATUS os_get_random_bytes(NvU8 *, NvU16)
-{
-    STUB_TRACE("os_get_random_bytes");
-    return NV_ERR_NOT_SUPPORTED;
-}
 NvU64 os_get_reclaimable_memory_usage(void)
 {
     STUB_TRACE("os_get_reclaimable_memory_usage");
@@ -370,11 +205,6 @@ NvU64 os_get_reclaimable_memory_usage(void)
 NV_STATUS os_get_smbios_header(NvU64 *pSmbsAddr)
 {
     STUB_TRACE("os_get_smbios_header");
-    return NV_ERR_NOT_SUPPORTED;
-}
-NV_STATUS os_get_system_time(NvU32 *, NvU32 *)
-{
-    STUB_TRACE("os_get_system_time");
     return NV_ERR_NOT_SUPPORTED;
 }
 NV_STATUS os_get_tegra_platform(NvU32 *)
@@ -436,11 +266,6 @@ NvBool os_is_init_ns(void)
     STUB_TRACE("os_is_init_ns");
     return NV_FALSE;
 }
-NvBool os_is_isr(void)
-{
-    STUB_TRACE("os_is_isr");
-    return NV_FALSE;
-}
 NvBool os_is_nvswitch_present(void)
 {
     STUB_TRACE("os_is_nvswitch_present");
@@ -474,11 +299,6 @@ NV_STATUS os_lookup_user_io_memory(void *, NvU64, NvU64 **)
 void *os_map_device_paddr_range_protected(NvU64, NvU64)
 {
     STUB_TRACE("os_map_device_paddr_range_protected");
-    return (void *)0;
-}
-void *os_map_kernel_space(NvU64, NvU64, NvU32)
-{
-    STUB_TRACE("os_map_kernel_space");
     return (void *)0;
 }
 NV_STATUS os_memcpy_from_user(void *, const void *, NvU32)
@@ -543,11 +363,6 @@ NvBool os_pci_remove_supported(void)
     STUB_TRACE("os_pci_remove_supported");
     return NV_FALSE;
 }
-NV_STATUS os_put_page(NvU64 address)
-{
-    STUB_TRACE("os_put_page");
-    return NV_ERR_NOT_SUPPORTED;
-}
 void os_put_pid_info(void *pid_info)
 {
     STUB_TRACE("os_put_pid_info");
@@ -578,42 +393,6 @@ NV_STATUS os_registry_init(void)
     STUB_TRACE("os_registry_init");
     return NV_ERR_NOT_SUPPORTED;
 }
-void os_release_mutex(void *)
-{
-    STUB_TRACE("os_release_mutex");
-}
-void os_release_rwlock_read(void *)
-{
-    STUB_TRACE("os_release_rwlock_read");
-}
-void os_release_rwlock_write(void *)
-{
-    STUB_TRACE("os_release_rwlock_write");
-}
-NV_STATUS os_release_semaphore(void *)
-{
-    STUB_TRACE("os_release_semaphore");
-    return NV_ERR_NOT_SUPPORTED;
-}
-void os_release_spinlock(void *, NvU64)
-{
-    STUB_TRACE("os_release_spinlock");
-}
-NV_STATUS os_schedule(void)
-{
-    STUB_TRACE("os_schedule");
-    return NV_ERR_NOT_SUPPORTED;
-}
-NvBool os_semaphore_may_sleep(void)
-{
-    STUB_TRACE("os_semaphore_may_sleep");
-    return NV_FALSE;
-}
-NvS32 os_snprintf(char *, NvU32, const char *, ...)
-{
-    STUB_TRACE("os_snprintf");
-    return (NvS32)0;
-}
 NvBool os_supports_kernel_suspend_notifiers(void)
 {
     STUB_TRACE("os_supports_kernel_suspend_notifiers");
@@ -628,10 +407,6 @@ NV_STATUS os_unlock_user_pages(NvU64, void *, NvU32)
 {
     STUB_TRACE("os_unlock_user_pages");
     return NV_ERR_NOT_SUPPORTED;
-}
-void os_unmap_kernel_space(void *, NvU64)
-{
-    STUB_TRACE("os_unmap_kernel_space");
 }
 void os_wait_interruptible(os_wait_queue *)
 {

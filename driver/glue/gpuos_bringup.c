@@ -1,0 +1,50 @@
+/* GPUOS driver bring-up (dry-run).
+ *
+ * Drives the NVIDIA RM's global one-time init (rm_init_rm) using our os_* layer,
+ * with no GPU attached. Purpose: prove the os_* runtime carries the RM through
+ * real initialization, surface the RM's own log output (now that nv_printf
+ * works), and let [gpuos][stub] traces reveal the next thing to implement.
+ *
+ * This is compiled in the driver build, so it sees the real NVIDIA headers and
+ * is built with the same ABI as the core.
+ */
+#include "gpuos_host.h"
+#include "nv.h"
+#include "os/os.h"
+
+extern NvBool rm_init_rm(nvidia_stack_t *);
+extern void rm_shutdown_rm(nvidia_stack_t *);
+
+/* Called from GPUOS main after the PCI scan. Returns 0 on success. */
+int gpuos_driver_bringup(void)
+{
+    nvidia_stack_t *sp;
+    NvBool ok;
+    NvU32 i;
+
+    /* Raw marker as the very first instruction, bypassing nv_printf. */
+    gpuos_console_puts("[gpuos] bringup: ENTERED\n");
+    nv_printf(0, "[gpuos] bringup: enter (sizeof nvidia_stack_t=%d)\n", (int)sizeof(*sp));
+    sp = gpuos_alloc(sizeof(*sp));
+    nv_printf(0, "[gpuos] bringup: gpuos_alloc returned %p\n", sp);
+    if (!sp)
+    {
+        nv_printf(0, "[gpuos] bringup: failed to allocate nvidia_stack_t\n");
+        return -1;
+    }
+    for (i = 0; i < sizeof(*sp); i++)
+        ((char *)sp)[i] = 0;
+    sp->size = sizeof(sp->stack);
+    sp->top = sp->stack + sp->size;
+    nv_printf(0, "[gpuos] bringup: stack ready, size=%d top=%p\n", (int)sp->size, sp->top);
+
+    nv_printf(0, "[gpuos] bringup: calling rm_init_rm() ...\n");
+    ok = rm_init_rm(sp);
+    nv_printf(0, "[gpuos] bringup: rm_init_rm() returned %d\n", (int)ok);
+
+    if (ok)
+        rm_shutdown_rm(sp);
+
+    gpuos_free(sp);
+    return ok ? 0 : -1;
+}

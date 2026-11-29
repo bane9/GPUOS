@@ -11,12 +11,62 @@ extern void RmInitAdapter(void);
 extern void rm_ioctl(void);
 extern void os_io_read_byte(void); /* one of our real os_* implementations */
 
+/* Driver runtime services we now implement — exercise them end to end. */
+extern int nv_printf(unsigned int level, const char *fmt, ...);
+extern void *os_pci_init_handle(unsigned int domain, unsigned char bus, unsigned char slot,
+                                unsigned char func, unsigned short *vendor, unsigned short *device);
+
+/* Scan PCI (via our os_pci_* layer) and report what's there, flagging any
+ * NVIDIA GPU. This drives real hardware through the ported driver primitives. */
+static void gpuos_pci_scan(void)
+{
+    unsigned bus, dev, fn, found = 0, nvidia = 0;
+
+    nv_printf(0, "\n[gpuos] PCI scan via ported os_pci_* layer:\n");
+    for (bus = 0; bus < 256; bus++)
+    {
+        for (dev = 0; dev < 32; dev++)
+        {
+            for (fn = 0; fn < 8; fn++)
+            {
+                unsigned short vendor = 0, device = 0;
+                void *h = os_pci_init_handle(0, (unsigned char)bus, (unsigned char)dev,
+                                             (unsigned char)fn, &vendor, &device);
+                if (!h)
+                {
+                    if (fn == 0)
+                        break;
+                    else
+                        continue;
+                }
+                found++;
+                if (vendor == 0x10de)
+                {
+                    nvidia++;
+                    nv_printf(0, "  %02x:%02x.%x  %04x:%04x  <-- NVIDIA GPU\n", bus, dev, fn,
+                              vendor, device);
+                }
+                else
+                {
+                    nv_printf(0, "  %02x:%02x.%x  %04x:%04x\n", bus, dev, fn, vendor, device);
+                }
+            }
+        }
+    }
+    nv_printf(0, "[gpuos] %d PCI functions found, %d NVIDIA.\n", found, nvidia);
+}
+
 EFI_STATUS
 EFIAPI
 efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
 {
     /* Sets up the gnu-efi globals: ST, BS, RT. */
     InitializeLib(ImageHandle, SystemTable);
+
+    /* Install CPU exception handlers so faults print a frame over COM2
+     * instead of silently hanging. */
+    extern void gpuos_install_traps(void);
+    gpuos_install_traps();
 
     /* Everything here goes through the UEFI console (ConOut). */
     uefi_call_wrapper(ST->ConOut->ClearScreen, 1, ST->ConOut);
@@ -36,10 +86,25 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     Print(L"   rm_ioctl        @ %lx\n", (unsigned long)(UINTN)&rm_ioctl);
     Print(L"   os_io_read_byte @ %lx\n", (unsigned long)(UINTN)&os_io_read_byte);
 
-    Print(L"\n Powering off in 10 seconds...\n");
+    /* Exercise the driver's own printf (format engine + console path). */
+    nv_printf(0, "\n[gpuos] driver nv_printf works: int=%d hex=0x%x str=%s\n", 42, 0xABCD, "ok");
+
+    /* Drive real PCI hardware through the ported os_pci_* primitives. */
+    gpuos_pci_scan();
+
+    /* Dry-run the RM's global init through our os_* layer (no GPU needed). */
+    Print(L"\n[main] --- RM global init dry-run ---\n");
+    {
+        extern int gpuos_driver_bringup(void);
+        Print(L"[main] about to call gpuos_driver_bringup...\n");
+        int r = gpuos_driver_bringup();
+        Print(L"[main] gpuos_driver_bringup returned %d\n", r);
+    }
+
+    Print(L"\n Powering off in 20 seconds...\n");
 
     /* Give the console a few seconds on screen, then power down. */
-    uefi_call_wrapper(ST->BootServices->Stall, 1, 10 * 1000 * 1000);
+    uefi_call_wrapper(ST->BootServices->Stall, 1, 20 * 1000 * 1000);
 
     uefi_call_wrapper(ST->RuntimeServices->ResetSystem, 4, EfiResetShutdown, EFI_SUCCESS, 0, NULL);
 
