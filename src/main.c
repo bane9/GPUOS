@@ -116,6 +116,11 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     /* Everything here goes through the UEFI console (ConOut). */
     uefi_call_wrapper(ST->ConOut->ClearScreen, 1, ST->ConOut);
 
+    /* Bring up the graphics text console (GOP framebuffer). From here on,
+     * gpuos_console_puts output is also rendered on-screen. */
+    extern void gpuos_gfx_init(void);
+    gpuos_gfx_init();
+
     Print(L"========================================\n");
     Print(L" Hello, world from GPUOS!\n");
     Print(L" A UEFI application on QEMU + OVMF.\n");

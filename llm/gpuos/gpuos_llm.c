@@ -43,6 +43,18 @@ static void emit(const char *s, int len)
     gpuos_console_puts(b);
 }
 
+/* Append the tokens of C-string `s` to the id buffer. */
+static int enc(int *ids, int n, int cap, tokenizer_t *tk, const char *s, int *tmp)
+{
+    int c = tok_encode(tk, s, tmp, 1024);
+    for (int i = 0; i < c; i++)
+        n = push(ids, n, cap, tmp[i]);
+    return n;
+}
+
+/* Interactive input line (UEFI ConIn on GPUOS); see nvhal.h. */
+extern int hal_readline(char *buf, int max);
+
 int gpuos_run_llm(void)
 {
     void *img = 0, *cubin = 0;
@@ -94,51 +106,85 @@ int gpuos_run_llm(void)
         return -1;
     }
 
-    /* Llama-3 chat template: BOS + user turn + assistant header. */
+    /* Llama-3 chat template specials. */
     SH = tok_special(tk, "<|start_header_id|>");
     EH = tok_special(tk, "<|end_header_id|>");
     EOT = tok_special(tk, "<|eot_id|>");
     BOS = tok_special(tk, "<|begin_of_text|>");
     EOTX = tok_special(tk, "<|end_of_text|>");
     ids = malloc(cap * sizeof(int));
-    n = push(ids, n, cap, BOS);
-    n = push(ids, n, cap, SH);
-    c = tok_encode(tk, "user", tmp, 1024);
-    for (int i = 0; i < c; i++)
-        n = push(ids, n, cap, tmp[i]);
-    n = push(ids, n, cap, EH);
-    c = tok_encode(tk, "\n\n", tmp, 1024);
-    for (int i = 0; i < c; i++)
-        n = push(ids, n, cap, tmp[i]);
-    c = tok_encode(tk, PROMPT, tmp, 1024);
-    for (int i = 0; i < c; i++)
-        n = push(ids, n, cap, tmp[i]);
-    n = push(ids, n, cap, EOT);
-    n = push(ids, n, cap, SH);
-    c = tok_encode(tk, "assistant", tmp, 1024);
-    for (int i = 0; i < c; i++)
-        n = push(ids, n, cap, tmp[i]);
-    n = push(ids, n, cap, EH);
-    c = tok_encode(tk, "\n\n", tmp, 1024);
-    for (int i = 0; i < c; i++)
-        n = push(ids, n, cap, tmp[i]);
+    (void)c;
 
-    nv_printf(0, "\n[gpuos] prompt: %s\n--- response ---\n", PROMPT);
+    gpuos_console_puts("\n=== GPUOS interactive LLM — Llama-3.2-1B on the GPU (ring 0) ===\n");
+    gpuos_console_puts("Type a message and press Enter.  '/quit' to exit.\n");
 
-    /* prefill */
-    for (int i = 0; i < n; i++)
+    const int MAX_SEQ = 1900; /* leave headroom under the 2048 KV cache */
+    for (;;)
     {
-        next = llama_decode(&m, ids[i], pos++);
-        if (next < 0)
+        char line[1024];
+        gpuos_console_puts("\n> ");
+        int ln = hal_readline(line, (int)sizeof line);
+        if (ln < 0)
+            break; /* EOF */
+        if (ln == 0)
+            continue;
+        if (!strcmp(line, "/quit") || !strcmp(line, "/exit"))
+            break;
+
+        /* Build this user turn + the assistant header (BOS only on a fresh ctx). */
+        n = 0;
+        if (pos == 0)
+            n = push(ids, n, cap, BOS);
+        n = push(ids, n, cap, SH);
+        n = enc(ids, n, cap, tk, "user", tmp);
+        n = push(ids, n, cap, EH);
+        n = enc(ids, n, cap, tk, "\n\n", tmp);
+        n = enc(ids, n, cap, tk, line, tmp);
+        n = push(ids, n, cap, EOT);
+        n = push(ids, n, cap, SH);
+        n = enc(ids, n, cap, tk, "assistant", tmp);
+        n = push(ids, n, cap, EH);
+        n = enc(ids, n, cap, tk, "\n\n", tmp);
+
+        /* If the conversation would overflow the KV cache, reset and rebuild. */
+        if (pos + n + MAX_NEW > MAX_SEQ)
         {
-            nv_printf(0, "[gpuos] llm: decode FAILED at prefill %d\n", i);
-            return -1;
+            gpuos_console_puts("[context full — resetting conversation]\n");
+            pos = 0;
+            n = 0;
+            n = push(ids, n, cap, BOS);
+            n = push(ids, n, cap, SH);
+            n = enc(ids, n, cap, tk, "user", tmp);
+            n = push(ids, n, cap, EH);
+            n = enc(ids, n, cap, tk, "\n\n", tmp);
+            n = enc(ids, n, cap, tk, line, tmp);
+            n = push(ids, n, cap, EOT);
+            n = push(ids, n, cap, SH);
+            n = enc(ids, n, cap, tk, "assistant", tmp);
+            n = push(ids, n, cap, EH);
+            n = enc(ids, n, cap, tk, "\n\n", tmp);
         }
-    }
-    /* generate */
-    {
+
+        /* Prefill the new tokens into the KV cache. */
+        int ok = 1;
+        for (int i = 0; i < n; i++)
+        {
+            next = llama_decode(&m, ids[i], pos++);
+            if (next < 0)
+            {
+                ok = 0;
+                break;
+            }
+        }
+        if (!ok)
+        {
+            nv_printf(0, "[gpuos] llm: decode failed\n");
+            break;
+        }
+
+        /* Greedily generate the assistant reply. */
+        gen = 0;
         struct timespec t0, t1;
-        double sec;
         clock_gettime(CLOCK_MONOTONIC, &t0);
         while (gen < MAX_NEW && next != EOT && next != EOTX)
         {
@@ -150,11 +196,15 @@ int gpuos_run_llm(void)
                 break;
             gen++;
         }
+        /* Close the assistant turn in the KV so the next turn continues cleanly. */
+        if (next == EOT || next == EOTX)
+            (void)llama_decode(&m, next, pos++);
         clock_gettime(CLOCK_MONOTONIC, &t1);
-        sec = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
-        gpuos_console_puts("\n--- done ---\n");
-        nv_printf(0, "[gpuos] llm: generated %d tokens in %d ms = %d tok/s (gen only); prompt=%d\n",
-                  gen, (int)(sec * 1000.0), (sec > 0 && gen) ? (int)(gen / sec) : 0, n);
+        double sec = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
+        gpuos_console_puts("\n");
+        nv_printf(0, "[gpuos] (%d tokens, %d tok/s)\n", gen,
+                  (sec > 0 && gen) ? (int)(gen / sec) : 0);
     }
+    gpuos_console_puts("\n[gpuos] interactive session ended.\n");
     return 0;
 }

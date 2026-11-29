@@ -104,6 +104,18 @@ int nvhal_is_syscall_transport(void)
     return 1;
 }
 
+int hal_readline(char *buf, int max)
+{
+    if (!buf || max <= 0)
+        return -1;
+    if (!fgets(buf, max, stdin))
+        return -1;
+    int n = (int)strlen(buf);
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
+        buf[--n] = 0;
+    return n;
+}
+
 int nvhal_fd(nvhal_dev *d)
 {
     return d ? d->fd : -1;

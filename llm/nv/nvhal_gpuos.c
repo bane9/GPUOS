@@ -92,3 +92,10 @@ int nvhal_fd(nvhal_dev *d)
 {
     return d ? gpuos_rm_fd(d->rmh) : -1;
 }
+
+/* UEFI ConIn keyboard input, implemented in src/ (where gnu-efi is available). */
+extern int gpuos_conin_readline(char *buf, int max);
+int hal_readline(char *buf, int max)
+{
+    return gpuos_conin_readline(buf, max);
+}

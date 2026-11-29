@@ -250,8 +250,10 @@ int gpuos_gpu_init_adapter(nvidia_stack_t *sp, unsigned char bus, unsigned char 
      * VGA output: the GOP framebuffer is in BAR1 and writes to it would fault. */
     {
         extern int gpuos_conout_off;
+        extern void gpuos_gfx_enable(int);
         nv_printf(0, "[gpuos] console: ConOut/VGA OFF from here (serial + RAM log only)\n");
         gpuos_conout_off = 1;
+        gpuos_gfx_enable(0); /* GOP FB is in BAR1; pause blits until RM re-maps it */
     }
 
     if (!rm_init_private_state(sp, nv))
@@ -305,6 +307,25 @@ int gpuos_gpu_init_adapter(nvidia_stack_t *sp, unsigned char bus, unsigned char 
 
     /* Expose sp + nv to the RM escape glue so the LLM engine's HAL can issue
      * rm_ioctl()s directly (no syscall). */
+    /* Re-point the graphics console at the RM-preserved console framebuffer. The
+     * GOP FB lives in BAR1; now that RM owns the GPU, map that physical range into
+     * our page tables (WC) and resume on-screen rendering (dual-FB switch). */
+    {
+        extern int gpuos_gfx_get_fb(unsigned long long *, unsigned *, unsigned *, unsigned *,
+                                    unsigned *, unsigned long long *);
+        extern void gpuos_gfx_set_fb(volatile void *, unsigned, unsigned, unsigned);
+        extern void gpuos_gfx_enable(int);
+        unsigned long long phys = 0, size = 0;
+        unsigned w = 0, h = 0, depth = 0, pitch = 0;
+        if (gpuos_gfx_get_fb(&phys, &w, &h, &depth, &pitch, &size) && phys)
+        {
+            gpuos_map_mmio_wc(phys, size ? size : (NvU64)pitch * h);
+            gpuos_gfx_enable(1);
+            gpuos_gfx_set_fb((volatile void *)(NvUPtr)phys, w, h, pitch / 4);
+            nv_printf(0, "[gpuos] gfx: console FB re-pointed to 0x%llx (post-GSP, WC)\n", phys);
+        }
+    }
+
     {
         extern void gpuos_rm_register_gpu(nvidia_stack_t *, nv_state_t *);
         extern int gpuos_rm_selftest(void);

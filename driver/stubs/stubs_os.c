@@ -224,8 +224,12 @@ NvBool os_is_bif_reset_supported(void *)
 }
 NvBool os_is_efi_enabled(void)
 {
-    STUB_TRACE("os_is_efi_enabled");
-    return NV_FALSE;
+    /* Report EFI/GOP console present only when we actually have a framebuffer to
+     * preserve. This makes the RM keep the UEFI console framebuffer mapped across
+     * GSP init (so we can keep drawing to it); gated so QEMU-passthrough (no GOP)
+     * is unaffected. */
+    extern int gpuos_gfx_available(void);
+    return gpuos_gfx_available() ? NV_TRUE : NV_FALSE;
 }
 NvBool os_is_grid_supported(void)
 {

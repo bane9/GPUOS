@@ -67,4 +67,9 @@ int nvhal_fd(nvhal_dev *dev);
  * (host), 0 if it calls the RM directly (GPUOS). */
 int nvhal_is_syscall_transport(void);
 
+/* Read one line of interactive input into buf (max bytes incl. the NUL), with
+ * the trailing newline stripped. Returns the length, or -1 on EOF/error.
+ * host: stdin (fgets); GPUOS: UEFI ConIn, echoed to the graphics console. */
+int hal_readline(char *buf, int max);
+
 #endif /* GPUOS_NVHAL_H */

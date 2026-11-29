@@ -286,9 +286,30 @@ NV_STATUS nv_get_phys_pages(void *, void *, NvU32 *)
     STUB_TRACE("nv_get_phys_pages");
     return NV_ERR_NOT_SUPPORTED;
 }
-void nv_get_screen_info(nv_state_t *, NvU64 *, NvU32 *, NvU32 *, NvU32 *, NvU32 *, NvU64 *)
+void nv_get_screen_info(nv_state_t *nv, NvU64 *pPhysicalAddress, NvU32 *pFbWidth, NvU32 *pFbHeight,
+                        NvU32 *pFbDepth, NvU32 *pFbPitch, NvU64 *pFbSize)
 {
-    STUB_TRACE("nv_get_screen_info");
+    /* Hand the RM the UEFI GOP framebuffer so it preserves the console mapping
+     * across GSP init (Linux-parity path). Values come from the graphics console
+     * (src/gpuos_gfx.c). */
+    extern int gpuos_gfx_get_fb(unsigned long long *, unsigned *, unsigned *, unsigned *,
+                                unsigned *, unsigned long long *);
+    unsigned long long phys = 0, size = 0;
+    unsigned w = 0, h = 0, depth = 0, pitch = 0;
+    (void)nv;
+    gpuos_gfx_get_fb(&phys, &w, &h, &depth, &pitch, &size);
+    if (pPhysicalAddress)
+        *pPhysicalAddress = phys;
+    if (pFbWidth)
+        *pFbWidth = w;
+    if (pFbHeight)
+        *pFbHeight = h;
+    if (pFbDepth)
+        *pFbDepth = depth;
+    if (pFbPitch)
+        *pFbPitch = pitch;
+    if (pFbSize)
+        *pFbSize = size;
 }
 NV_STATUS nv_get_syncpoint_aperture(NvU32, NvU64 *, NvU64 *, NvU32 *)
 {

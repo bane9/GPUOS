@@ -264,11 +264,26 @@ void gpuos_console_puts(const char *s)
     if (!s)
         return;
     logbuf_append(s); /* capture for post-bringup disk dump */
+    extern int gpuos_gfx_available(void);
+    int gfx = gpuos_gfx_available();
     for (p = s; *p; p++)
     {
         com2_putc(*p); /* clean serial log (always safe: raw port I/O) */
-        if (!gpuos_conout_off)
-            vga_putc(*p); /* legacy VGA text buffer (bare-metal visible) */
+        if (!gfx && !gpuos_conout_off)
+            vga_putc(*p); /* legacy VGA text buffer (only if no graphics console) */
+    }
+    /* Graphics console owns the display when present: renders to a RAM back buffer
+     * and blits to the active framebuffer (the dGPU GOP pre-GSP, the RM-preserved
+     * console FB after). It drives the same framebuffer ConOut would, so when gfx
+     * is up we skip ConOut entirely (avoids double-rendering). The back buffer
+     * accumulates across the GSP transition; blits resume once the FB is re-mapped. */
+    if (gfx)
+    {
+        extern void gpuos_gfx_puts(const char *);
+        extern void gpuos_gfx_flush(void);
+        gpuos_gfx_puts(s);
+        gpuos_gfx_flush();
+        return;
     }
     if (gpuos_conout_off)
         return;

@@ -162,6 +162,8 @@ int main(int argc, char **argv)
 
     /* generate */
     int gen = 0;
+    struct timespec tg0;
+    clock_gettime(CLOCK_MONOTONIC, &tg0); /* gen-only clock (comparable to GPUOS) */
     while (gen < max_new && next != EOT && next != tok_special(tk, "<|end_of_text|>"))
     {
         int l;
@@ -176,8 +178,10 @@ int main(int argc, char **argv)
     struct timespec t1;
     clock_gettime(CLOCK_MONOTONIC, &t1);
     double sec = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
-    printf("\n\n--- %d prompt + %d generated tokens in %.1fs (%.1f tok/s) ---\n", n, gen, sec,
-           (n + gen) / sec);
+    double gsec = (t1.tv_sec - tg0.tv_sec) + (t1.tv_nsec - tg0.tv_nsec) / 1e9;
+    printf("\n\n--- %d prompt + %d generated tokens in %.1fs (%.1f tok/s total); "
+           "gen-only %.0f tok/s ---\n",
+           n, gen, sec, (n + gen) / sec, (gsec > 0 && gen) ? gen / gsec : 0);
 
     llama_free(&m);
     nvchan_close(&ch);
