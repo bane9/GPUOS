@@ -22,6 +22,12 @@ extern void gpuos_gpu_isr_stub(void);
 
 static void (*g_handler)(void *);
 static void *g_handler_arg;
+static volatile unsigned int g_in_isr;
+
+unsigned int gpuos_in_isr(void)
+{
+    return g_in_isr;
+}
 
 /* raw COM2 for logging from here (avoid firmware reentrancy) */
 #define COM2 0x2F8
@@ -56,8 +62,16 @@ static void sp2(const char *s)
 /* Called from the asm stub on each interrupt. */
 void gpuos_irq_dispatch(void)
 {
+    static unsigned long cnt;
+    ++cnt;
+    if (cnt <= 10)
+        sp2("[gpuos] IRQ delivered\n");
+    else if ((cnt % 50000) == 0)
+        sp2("[gpuos] IRQ storm: 50k more\n");
+    g_in_isr++;
     if (g_handler)
         g_handler(g_handler_arg);
+    g_in_isr--;
     /* LAPIC EOI (xAPIC MMIO). */
     *(volatile u32 *)(LAPIC_BASE + LAPIC_EOI) = 0;
 }

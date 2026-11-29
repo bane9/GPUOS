@@ -16,8 +16,13 @@ extern int nv_printf(unsigned int level, const char *fmt, ...);
 static nvidia_stack_t *g_isr_sp;
 static nv_state_t *g_isr_nv;
 
-/* raw COM2 marker (safe in interrupt context — no firmware calls) */
-static inline void isr_mark(char c)
+/* Bottom-half deferral: the top half must never run rm_isr_bh_unlocked in
+ * interrupt context (it takes the GPU lock; running it reentrantly while the
+ * main thread holds that lock corrupts RM state). We flag it and drain from
+ * thread context via gpuos_drain_bh(). */
+static volatile int g_bh_pending;
+
+static inline void mark(char c)
 {
     unsigned char s;
     do
@@ -28,19 +33,44 @@ static inline void isr_mark(char c)
 }
 
 /* Top-half: called from the IDT dispatcher on every GPU MSI. */
-static volatile unsigned long g_isr_count;
+static volatile unsigned g_isrn;
 static void gpuos_gpu_isr(void *arg)
 {
     NvU32 need_bh = 0;
     nv_state_t *nv = (nv_state_t *)arg;
-    unsigned long n = ++g_isr_count;
-    if (n <= 5)
-        isr_mark('I');
-    else if (n == 1000)
-        isr_mark('S'); /* storm indicator */
+    unsigned n = ++g_isrn;
+    if (n <= 4)
+        mark('~'); /* before rm_isr */
     (void)rm_isr(g_isr_sp, nv, &need_bh);
+    if (n <= 4)
+        mark(need_bh ? '^' : '='); /* after rm_isr; ^=needs bottom half */
     if (need_bh)
-        rm_isr_bh_unlocked(g_isr_sp, nv);
+        g_bh_pending = 1; /* defer; do NOT run bottom half in ISR context */
+}
+
+/* Register the GPU for polled interrupt servicing (no async MSI). */
+void gpuos_gpu_poll_register(nvidia_stack_t *sp, nv_state_t *nv)
+{
+    g_isr_sp = sp;
+    g_isr_nv = nv;
+}
+
+/* Poll the GPU interrupt from the RM's wait loop (os_delay*), in thread
+ * context. This is the single-threaded, cooperative alternative to async MSI:
+ * rm_isr checks the GPU's interrupt state; a pending interrupt is serviced (its
+ * bottom half run) inline. During the RM's interrupt sanity test this is what
+ * detects the software test interrupt. Guarded against reentrancy. */
+void gpuos_poll_isr(void)
+{
+    static volatile int polling;
+    NvU32 need_bh = 0;
+
+    if (polling || !g_isr_nv || gpuos_in_isr())
+        return;
+    polling = 1;
+    if (rm_isr(g_isr_sp, g_isr_nv, &need_bh) && need_bh)
+        rm_isr_bh_unlocked(g_isr_sp, g_isr_nv);
+    polling = 0;
 }
 
 /* Find a PCI capability by id in the capability list. Returns cfg offset or 0. */
@@ -111,7 +141,11 @@ int gpuos_gpu_enable_msi(void *h, nvidia_stack_t *sp, nv_state_t *nv)
     ctrl = (NvU16)((ctrl & ~0x0070u) | 0x0001u);
     os_pci_write_word(h, cap + 0x02, ctrl);
 
-    nv->flags |= NV_FLAG_USES_MSI;
+    /* NOTE: deliberately NOT setting NV_FLAG_USES_MSI. With it set, the RM
+     * takes an interrupt-driven GSP-boot path that our delivery doesn't fully
+     * satisfy yet (hang). The MSI capability is still programmed, so the test's
+     * SW interrupt reaches our ISR; GSP boot stays in its working polling mode. */
+    /* nv->flags |= NV_FLAG_USES_MSI; */
     nv->interrupt_line = (NvU32)vector;
 
     nv_printf(0, "[gpuos] MSI enabled: cap@0x%x vector 0x%x apic %u addr 0x%x\n", cap, vector, apic,

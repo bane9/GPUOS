@@ -12,13 +12,18 @@ NvU32 os_get_cpu_number(void)
 }
 NvBool os_is_isr(void)
 {
-    return NV_FALSE;
+    return gpuos_in_isr() ? NV_TRUE : NV_FALSE;
 }
 
 NV_STATUS os_get_current_thread(NvU64 *threadId)
 {
     if (threadId)
-        *threadId = 1; /* single implicit thread */
+    {
+        /* Distinct id in ISR context so the RM's lock ownership checks don't
+         * mistake the interrupt handler for the main thread (which would let it
+         * reenter a lock the main thread holds). */
+        *threadId = gpuos_in_isr() ? 0xFFFFFFFFULL : 1;
+    }
     return NV_OK;
 }
 

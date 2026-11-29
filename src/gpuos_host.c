@@ -50,7 +50,12 @@ void gpuos_console_puts(const char *s)
     if (!s)
         return;
     for (p = s; *p; p++)
-        com2_putc(*p); /* clean serial log */
+        com2_putc(*p); /* clean serial log (always safe: raw port I/O) */
+    /* UEFI firmware (ConOut) is NOT reentrant. If we're in interrupt context,
+     * a main-thread ConOut call may be in progress; calling it again would
+     * deadlock. COM2 above already captured the text, so stop here. */
+    if (gpuos_in_isr())
+        return;
     for (; *s; s++)
     {
         if (*s == '\n')
@@ -134,6 +139,17 @@ gpuos_u64 gpuos_time_ns(void)
 
 void gpuos_stall_us(gpuos_u64 us)
 {
+    /* In interrupt context UEFI Stall (firmware) is unsafe — busy-wait on the
+     * TSC instead. */
+    if (gpuos_in_isr())
+    {
+        if (tsc_hz == 0)
+            calibrate_tsc();
+        UINT64 target = rdtsc() + (us * tsc_hz) / 1000000ULL;
+        while (rdtsc() < target)
+            __asm__ __volatile__("pause");
+        return;
+    }
     /* UEFI Stall takes microseconds; chunk very long waits. */
     while (us > 1000000ULL)
     {

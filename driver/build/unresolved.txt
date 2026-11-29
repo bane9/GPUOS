@@ -6,6 +6,7 @@ gpuos_free
 gpuos_free_pages
 gpuos_gsp_ga10x_end
 gpuos_gsp_ga10x_start
+gpuos_in_isr
 gpuos_irq_register
 gpuos_phys_to_virt
 gpuos_stall_us

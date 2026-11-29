@@ -34,14 +34,20 @@ NvU64 os_get_monotonic_tick_resolution_ns(void)
     return 1; /* report nanosecond resolution */
 }
 
+/* The RM's busy-wait loops poll via os_delay[_us]; poll the GPU interrupt here
+ * so it gets serviced in the waiting thread's context (cooperative, no MSI). */
+extern void gpuos_poll_isr(void);
+
 NV_STATUS os_delay(NvU32 milliseconds)
 {
+    gpuos_poll_isr();
     gpuos_stall_us((NvU64)milliseconds * 1000ULL);
     return NV_OK;
 }
 
 NV_STATUS os_delay_us(NvU32 microseconds)
 {
+    gpuos_poll_isr();
     gpuos_stall_us((NvU64)microseconds);
     return NV_OK;
 }

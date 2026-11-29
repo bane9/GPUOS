@@ -48,9 +48,12 @@ int gpuos_driver_bringup(void)
                                           unsigned char);
         nv_printf(0, "[gpuos] bringup: --- GPU adapter init (00:02.0) ---\n");
         gpuos_gpu_init_adapter(sp, 0, 2, 0);
-        rm_shutdown_rm(sp);
+        /* Leave the GPU initialized and the RM up — an OS keeps the device
+         * ready for work (CUDA next). We deliberately do NOT rm_shutdown_rm()
+         * here: proper teardown needs rm_disable_adapter/rm_shutdown_adapter
+         * first, and tearing down right after init just walks freed state. */
     }
 
-    gpuos_free(sp);
+    /* Note: sp and the RM stay live; do not free sp (the RM may reference it). */
     return ok ? 0 : -1;
 }

@@ -40,5 +40,9 @@ void gpuos_stall_us(gpuos_u64 us);
 int gpuos_irq_register(void (*handler)(void *), void *arg);
 /* BSP local-APIC id, for the MSI message destination. */
 unsigned int gpuos_apic_id(void);
+/* Non-zero while executing inside the device interrupt handler. Lets os_is_isr
+ * / os_get_current_thread report ISR context so the RM defers instead of
+ * reentering locks held by the main thread. */
+unsigned int gpuos_in_isr(void);
 
 #endif /* GPUOS_HOST_H */

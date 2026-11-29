@@ -131,18 +131,14 @@ int gpuos_gpu_init_adapter(nvidia_stack_t *sp, unsigned char bus, unsigned char 
     }
     nv_printf(0, "[gpuos] rm_init_private_state() ok\n");
 
-    /* Enable MSI + route to rm_isr before adapter init (it runs the interrupt
-     * sanity test). Gated OFF by default: with real interrupt delivery but
-     * no-op RM locks, an interrupt mid-GSP-boot destabilizes init (hang).
-     * Re-enable once interrupt-safe locking (masking spinlocks/mutexes) lands.
-     * With it off, init reaches osVerifySystemEnvironment and fails cleanly
-     * with NV_ERR_IRQ_NOT_FIRING. */
-#if GPUOS_ENABLE_MSI
+    /* Register for POLLED interrupt servicing (cooperative, single-threaded).
+     * We do not use async MSI: with it on, interrupts mid-GSP-boot destabilize
+     * init (no-op RM locks + firmware non-reentrancy). Instead os_delay* polls
+     * rm_isr in thread context, which also detects the sanity-test interrupt. */
     {
-        extern int gpuos_gpu_enable_msi(void *, nvidia_stack_t *, nv_state_t *);
-        gpuos_gpu_enable_msi(h, sp, nv);
+        extern void gpuos_gpu_poll_register(nvidia_stack_t *, nv_state_t *);
+        gpuos_gpu_poll_register(sp, nv);
     }
-#endif
 
     nv_printf(0, "[gpuos] calling rm_init_adapter()...\n");
 
