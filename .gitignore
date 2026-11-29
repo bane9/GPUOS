@@ -1,0 +1,14 @@
+# Build output
+/build/
+
+# Compiled EFI / object artifacts
+*.o
+*.so
+*.efi
+*.EFI
+*.img
+
+# Editor / OS cruft
+*.swp
+*~
+.DS_Store

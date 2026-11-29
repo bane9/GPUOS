@@ -1,0 +1,3 @@
+# GPUOS C formatting: Microsoft base style, 100-column limit.
+BasedOnStyle: Microsoft
+ColumnLimit: 100

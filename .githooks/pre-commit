@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+#
+# GPUOS pre-commit hook: rejects the commit if any staged C/C++ source
+# is not formatted according to .clang-format (Microsoft, 100 cols).
+#
+# Enable it with:   git config core.hooksPath .githooks
+# (the Makefile's `make hooks` target does this for you).
+
+set -euo pipefail
+
+if ! command -v clang-format >/dev/null 2>&1; then
+    echo "pre-commit: clang-format not found; skipping format check." >&2
+    exit 0
+fi
+
+# Staged, still-present files with C/C++ extensions.
+mapfile -t files < <(git diff --cached --name-only --diff-filter=ACM \
+    | grep -E '\.(c|h|cc|cpp|hpp|cxx)$' || true)
+
+if [ "${#files[@]}" -eq 0 ]; then
+    exit 0
+fi
+
+bad=()
+for f in "${files[@]}"; do
+    [ -f "$f" ] || continue
+    # --dry-run + --Werror makes clang-format exit non-zero on any diff.
+    if ! clang-format --style=file --dry-run --Werror "$f" >/dev/null 2>&1; then
+        bad+=("$f")
+    fi
+done
+
+if [ "${#bad[@]}" -gt 0 ]; then
+    echo "pre-commit: the following files are not clang-format clean:" >&2
+    for f in "${bad[@]}"; do
+        echo "  - $f" >&2
+    done
+    echo >&2
+    echo "Fix them with:  clang-format -i ${bad[*]}" >&2
+    echo "then re-stage and commit again." >&2
+    exit 1
+fi
+
+exit 0
