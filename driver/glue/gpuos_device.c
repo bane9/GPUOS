@@ -303,13 +303,13 @@ int gpuos_gpu_init_adapter(nvidia_stack_t *sp, unsigned char bus, unsigned char 
     {
         extern void gpuos_rm_register_gpu(nvidia_stack_t *, nv_state_t *);
         extern int gpuos_rm_selftest(void);
-        extern int gpuos_engine_selftest(void);
+        extern int gpuos_run_llm(void);
         gpuos_rm_register_gpu(sp, nv);
         gpuos_rm_selftest();
         /* Run real GPU compute through the backend-agnostic engine (channel +
          * QMD + doorbell + RM-managed memory). Blocks at the CPU-mapping step
          * until gpuos_rm_map is wired (Phase 2b); fails gracefully until then. */
-        gpuos_engine_selftest();
+        gpuos_run_llm();
     }
     return 0;
 }

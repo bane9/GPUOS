@@ -49,7 +49,7 @@ GCCINC  := $(shell gcc -print-file-name=include)
 ENGINE_SRCS := $(LLM)/nv/nvhal_gpuos.c $(LLM)/nv/nvrm.c $(LLM)/nv/nvmem.c \
                $(LLM)/nv/nvchan.c $(LLM)/nv/nvcompute.c $(LLM)/nv/nvelf.c \
                $(LLM)/gguf.c $(LLM)/tokenizer.c $(LLM)/forward.c \
-               $(LLM)/gpuos/engine_libc.c $(LLM)/gpuos/gpuos_engine_test.c
+               $(LLM)/gpuos/engine_libc.c $(LLM)/gpuos/gpuos_engine_test.c $(LLM)/gpuos/gpuos_llm.c
 ENGINE_OBJS := $(patsubst $(LLM)/%.c,$(BUILDDIR)/llm/%.o,$(ENGINE_SRCS))
 ENGINE_CFLAGS := -ffreestanding -fno-stack-protector -mno-red-zone -fpic -DGPUOS_RING0 -O2 \
   -nostdinc -isystem $(GCCINC) -I $(LLM)/gpuos/inc -I $(LLM)/nv -I $(LLM) \

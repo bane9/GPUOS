@@ -3,7 +3,6 @@ gpuos_alloc
 gpuos_alloc_pages
 gpuos_apic_id
 gpuos_conout_off
-gpuos_engine_selftest
 gpuos_free
 gpuos_free_pages
 gpuos_gsp_ga10x_end
@@ -12,6 +11,7 @@ gpuos_in_isr
 gpuos_irq_register
 gpuos_map_mmio_uc
 gpuos_phys_to_virt
+gpuos_run_llm
 gpuos_stall_us
 gpuos_time_ns
 gpuos_ucodes_ga10x_end

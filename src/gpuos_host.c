@@ -154,6 +154,81 @@ void gpuos_flush_log(void)
     g_flushing = 0;
 }
 
+/* Read a whole file from the boot volume (the ESP this image was loaded from)
+ * into a Boot Services buffer. `name` is ASCII (converted to CHAR16). Returns 0
+ * on success with *out_buf/*out_size set; caller owns the buffer. Reads in 16MB
+ * chunks so multi-GB models (the GGUF) load fine. */
+int gpuos_read_file(const char *name, void **out_buf, UINT64 *out_size)
+{
+    EFI_LOADED_IMAGE *li = NULL;
+    EFI_FILE_HANDLE root = NULL, f = NULL;
+    EFI_FILE_INFO *info;
+    CHAR16 wname[260];
+    UINT64 fsize, off = 0;
+    UINTN pages;
+    EFI_PHYSICAL_ADDRESS phys = 0;
+    void *buf;
+    int i;
+
+    *out_buf = NULL;
+    *out_size = 0;
+    if (!g_img_handle)
+        return -1;
+    for (i = 0; name[i] && i < 259; i++)
+        wname[i] = (CHAR16)(unsigned char)name[i];
+    wname[i] = 0;
+
+    if (EFI_ERROR(uefi_call_wrapper(BS->HandleProtocol, 3, g_img_handle, &LoadedImageProtocol,
+                                    (void **)&li)) ||
+        !li)
+        return -1;
+    root = LibOpenRoot(li->DeviceHandle);
+    if (!root)
+        return -1;
+    if (EFI_ERROR(uefi_call_wrapper(root->Open, 5, root, &f, wname, EFI_FILE_MODE_READ, 0)) || !f)
+    {
+        uefi_call_wrapper(root->Close, 1, root);
+        return -1;
+    }
+    info = LibFileInfo(f);
+    if (!info)
+    {
+        uefi_call_wrapper(f->Close, 1, f);
+        uefi_call_wrapper(root->Close, 1, root);
+        return -1;
+    }
+    fsize = info->FileSize;
+    FreePool(info);
+
+    pages = (UINTN)((fsize + 0xFFF) / 0x1000);
+    if (EFI_ERROR(uefi_call_wrapper(BS->AllocatePages, 4, AllocateAnyPages, EfiBootServicesData,
+                                    pages, &phys)))
+    {
+        uefi_call_wrapper(f->Close, 1, f);
+        uefi_call_wrapper(root->Close, 1, root);
+        return -1;
+    }
+    buf = (void *)(UINTN)phys;
+    while (off < fsize)
+    {
+        UINTN chunk =
+            (UINTN)((fsize - off) > (16 * 1024 * 1024) ? (16 * 1024 * 1024) : (fsize - off));
+        if (EFI_ERROR(uefi_call_wrapper(f->Read, 3, f, &chunk, (UINT8 *)buf + off)) || chunk == 0)
+            break;
+        off += chunk;
+    }
+    uefi_call_wrapper(f->Close, 1, f);
+    uefi_call_wrapper(root->Close, 1, root);
+    if (off < fsize)
+    {
+        uefi_call_wrapper(BS->FreePages, 2, phys, pages);
+        return -1;
+    }
+    *out_buf = buf;
+    *out_size = fsize;
+    return 0;
+}
+
 /* Return the captured log as up to two chronological segments. */
 void gpuos_log_get(const char **p1, UINTN *n1, const char **p2, UINTN *n2)
 {
