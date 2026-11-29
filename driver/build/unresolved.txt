@@ -2,6 +2,7 @@ _GLOBAL_OFFSET_TABLE_
 gpuos_alloc
 gpuos_alloc_pages
 gpuos_apic_id
+gpuos_engine_selftest
 gpuos_free
 gpuos_free_pages
 gpuos_gsp_ga10x_end

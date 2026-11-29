@@ -41,6 +41,22 @@ ASRCS := $(wildcard $(SRCDIR)/*.S)
 OBJS  := $(patsubst $(SRCDIR)/%.c,$(BUILDDIR)/%.o,$(SRCS)) \
          $(patsubst $(SRCDIR)/%.S,$(BUILDDIR)/%.o,$(ASRCS))
 
+# ---- LLM engine: backend-agnostic C (nv runtime + gguf + tokenizer + forward),
+# compiled freestanding for ring-0 against the GPUOS HAL backend + libc shims. ----
+LLM     := llm
+NVSRC   := ../open-gpu-kernel-modules
+GCCINC  := $(shell gcc -print-file-name=include)
+ENGINE_SRCS := $(LLM)/nv/nvhal_gpuos.c $(LLM)/nv/nvrm.c $(LLM)/nv/nvmem.c \
+               $(LLM)/nv/nvchan.c $(LLM)/nv/nvcompute.c $(LLM)/nv/nvelf.c \
+               $(LLM)/gguf.c $(LLM)/tokenizer.c $(LLM)/forward.c \
+               $(LLM)/gpuos/engine_libc.c $(LLM)/gpuos/gpuos_engine_test.c
+ENGINE_OBJS := $(patsubst $(LLM)/%.c,$(BUILDDIR)/llm/%.o,$(ENGINE_SRCS))
+ENGINE_CFLAGS := -ffreestanding -fno-stack-protector -mno-red-zone -fpic -DGPUOS_RING0 -O2 \
+  -nostdinc -isystem $(GCCINC) -I $(LLM)/gpuos/inc -I $(LLM)/nv -I $(LLM) \
+  -I $(NVSRC)/src/common/sdk/nvidia/inc -I $(NVSRC)/src/common/sdk/nvidia/inc/hw \
+  -I $(NVSRC)/src/nvidia/arch/nvalloc/unix/include -I $(NVSRC)/kernel-open/nvidia-uvm \
+  -I $(NVSRC)/kernel-open/common/inc
+
 all: $(BUILDDIR)/$(NAME).img
 
 $(BUILDDIR):
@@ -54,6 +70,11 @@ $(BUILDDIR)/%.o: $(SRCDIR)/%.c | $(BUILDDIR)
 $(BUILDDIR)/%.o: $(SRCDIR)/%.S | $(BUILDDIR)
 	gcc $(CFLAGS) -c $< -o $@
 
+# Compile each engine source (freestanding, ring-0) -> object
+$(BUILDDIR)/llm/%.o: $(LLM)/%.c | $(BUILDDIR)
+	@mkdir -p $(dir $@)
+	gcc $(ENGINE_CFLAGS) -c $< -o $@
+
 # Build the statically-linked NVIDIA driver object. Always delegate so driver/
 # source changes are picked up (driver/Makefile decides what actually rebuilds).
 .PHONY: $(DRIVER) driver
@@ -62,9 +83,9 @@ $(DRIVER):
 
 driver: $(DRIVER)
 
-# Link into a shared object (app + driver).
-$(BUILDDIR)/$(NAME).so: $(OBJS) $(DRIVER)
-	ld $(LDFLAGS) $(OBJS) $(DRIVER) -o $@ $(LIBS)
+# Link into a shared object (app + engine + driver).
+$(BUILDDIR)/$(NAME).so: $(OBJS) $(ENGINE_OBJS) $(DRIVER)
+	ld $(LDFLAGS) $(OBJS) $(ENGINE_OBJS) $(DRIVER) -o $@ $(LIBS)
 
 # Convert ELF shared object -> PE32+ EFI application.
 # .got/.got.plt are required because the driver is position-independent.
