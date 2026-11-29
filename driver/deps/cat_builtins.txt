@@ -1,0 +1,14 @@
+out_string
+__x86_indirect_thunk_r10
+__x86_indirect_thunk_r11
+__x86_indirect_thunk_r12
+__x86_indirect_thunk_r13
+__x86_indirect_thunk_r14
+__x86_indirect_thunk_r15
+__x86_indirect_thunk_r8
+__x86_indirect_thunk_r9
+__x86_indirect_thunk_rax
+__x86_indirect_thunk_rbx
+__x86_indirect_thunk_rcx
+__x86_indirect_thunk_rdx
+__x86_indirect_thunk_rsi

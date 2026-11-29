@@ -32,6 +32,10 @@ LDFLAGS := -shared -Bsymbolic -L$(EFILIB) -T$(LDSCRIPT) $(CRT0) -nostdlib
 
 LIBS    := -lgnuefi -lefi
 
+# The NVIDIA driver, statically linked in. Built by driver/Makefile into one
+# relocatable PIC object (RM core + UVM + our os_* layer + stubs).
+DRIVER  := driver/build/gpuos-nvidia.o
+
 all: $(BUILDDIR)/$(NAME).img
 
 $(BUILDDIR):
@@ -41,13 +45,22 @@ $(BUILDDIR):
 $(BUILDDIR)/$(NAME).o: $(SRCDIR)/main.c | $(BUILDDIR)
 	gcc $(CFLAGS) -c $< -o $@
 
-# Link into a shared object
-$(BUILDDIR)/$(NAME).so: $(BUILDDIR)/$(NAME).o
-	ld $(LDFLAGS) $< -o $@ $(LIBS)
+# Build the statically-linked NVIDIA driver object.
+$(DRIVER):
+	$(MAKE) -C driver
 
-# Convert ELF shared object -> PE32+ EFI application
+.PHONY: driver
+driver: $(DRIVER)
+
+# Link into a shared object (app + driver).
+$(BUILDDIR)/$(NAME).so: $(BUILDDIR)/$(NAME).o $(DRIVER)
+	ld $(LDFLAGS) $(BUILDDIR)/$(NAME).o $(DRIVER) -o $@ $(LIBS)
+
+# Convert ELF shared object -> PE32+ EFI application.
+# .got/.got.plt are required because the driver is position-independent.
 $(BUILDDIR)/BOOTX64.EFI: $(BUILDDIR)/$(NAME).so
 	objcopy -j .text -j .sdata -j .data -j .rodata -j .rodata.* \
+	        -j .got -j .got.plt -j .data.rel.ro -j .data.rel.ro.* \
 	        -j .dynamic -j .dynsym \
 	        -j .rel -j .rela -j .rel.* -j .rela.* -j .reloc \
 	        -O $(PEITARGET) --subsystem=10 $< $@

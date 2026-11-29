@@ -1,0 +1,17 @@
+nvlink_acquire_fabric_mgmt_cap
+nvlink_acquireLock
+nvlink_allocLock
+nvlink_assert
+nvlink_free
+nvlink_freeLock
+nvlink_get_platform_time
+nvlink_is_admin
+nvlink_is_fabric_manager
+nvlink_malloc
+nvlink_memcpy
+nvlink_memset
+nvlink_releaseLock
+nvlink_sleep
+nvlink_strcmp
+nvlink_strcpy
+nvlink_strlen
