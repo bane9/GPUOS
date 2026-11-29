@@ -388,11 +388,6 @@ NV_STATUS os_read_file(void *, NvU8 *, NvU64, NvU64)
     STUB_TRACE("os_read_file");
     return NV_ERR_NOT_SUPPORTED;
 }
-NV_STATUS os_registry_init(void)
-{
-    STUB_TRACE("os_registry_init");
-    return NV_ERR_NOT_SUPPORTED;
-}
 NvBool os_supports_kernel_suspend_notifiers(void)
 {
     STUB_TRACE("os_supports_kernel_suspend_notifiers");

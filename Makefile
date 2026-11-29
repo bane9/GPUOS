@@ -114,13 +114,18 @@ $(BUILDDIR)/OVMF_VARS.fd: | $(BUILDDIR)
 clean:
 	rm -rf $(BUILDDIR)
 
-# Format all sources in place.
+# All project C/H sources (recursive), excluding build dirs and the vendored
+# NVIDIA tree (which is referenced in place, not ours to format).
+FMT_FILES := $(shell find src driver -type f \( -name '*.c' -o -name '*.h' \) \
+                     -not -path '*/build/*' 2>/dev/null)
+
+# Format all sources in place (recursive).
 fmt:
-	clang-format -i $(wildcard $(SRCDIR)/*.c $(SRCDIR)/*.h)
+	clang-format -i $(FMT_FILES)
 
 # Check formatting without modifying (same gate the pre-commit hook uses).
 fmt-check:
-	clang-format --style=file --dry-run --Werror $(wildcard $(SRCDIR)/*.c $(SRCDIR)/*.h)
+	clang-format --style=file --dry-run --Werror $(FMT_FILES)
 
 # Activate the version-controlled git hooks.
 hooks:
