@@ -29,7 +29,7 @@ typedef struct
 
     /* kernels */
     nvprog_t k_embed, k_rmsnorm, k_matvec, k_rope, k_kv, k_scores, k_softmax, k_attnout, k_add,
-        k_swiglu;
+        k_swiglu, k_argmax, k_matvec_acc, k_qkv, k_ffn, k_rope_kv, k_flash;
 
     /* weights (VRAM) */
     nvbuf_t tok_embd, out_norm;
@@ -38,6 +38,7 @@ typedef struct
     /* kv cache + scratch (VRAM) */
     nvbuf_t kcache, vcache; /* [n_layers * max_seq * kv_dim] */
     nvbuf_t x, xn, q, k, v, att, proj, hg, hu, hb, ffout, scores, logits;
+    nvbuf_t argmax_out; /* 1 int, CPU-mapped: GPU argmax result */
 } llama_t;
 
 /* Load model weights from a parsed GGUF and build the kernels. 0 on success. */

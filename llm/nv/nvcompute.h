@@ -21,6 +21,17 @@ typedef struct
     uint32_t sem_val;
     nvbuf_t pb;  /* reusable pushbuffer (CPU-mapped) */
     int obj_set; /* SET_OBJECT issued once on the channel */
+
+    /* batched submission: many kernels in one pushbuffer, GPU-serialized, one
+     * CPU wait at the end (nvcompute_begin/_end wrap a batch). */
+    int batching;
+    int batch_setup;      /* per-batch shader-local-mem preamble emitted */
+    void *chain_prev;     /* CPU ptr to the previous QMD in the chain (NULL = none) */
+    uint32_t pb_n;        /* dword write cursor into pb during a batch */
+    nvbuf_t qmd_ring;     /* ring of QMD slots (one per in-flight launch) */
+    uint32_t qmd_slot_sz; /* bytes per slot */
+    uint32_t qmd_slots;   /* number of slots */
+    uint32_t next_slot;   /* next free slot in the current batch */
 } nvcompute_t;
 
 /* A loaded, launch-ready kernel. */
@@ -36,6 +47,12 @@ typedef struct
 
 int nvcompute_init(nvchan_t *ch, nvcompute_t *cc);
 void nvcompute_free(nvcompute_t *cc);
+
+/* Batch mode: launches between begin/end are accumulated into one pushbuffer,
+ * serialized on the GPU, and awaited once. begin returns 0 on success; end
+ * submits + waits and returns 0 on success, <0 on timeout. */
+int nvcompute_begin(nvcompute_t *cc);
+int nvcompute_end(nvcompute_t *cc);
 
 /* Load a kernel from a cubin. 0 on success. */
 int nvprog_load(nvcompute_t *cc, const uint8_t *cubin, size_t len, const char *kernel, nvprog_t *p);

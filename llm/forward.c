@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define CEIL_DIV(a, b) (((a) + (b) - 1) / (b))
 
@@ -83,11 +84,9 @@ int llama_load(llama_t *m, nvrm_t *rm, nvcompute_t *cc, const gguf_ctx_t *g, con
         nvprog_t *p;
         const char *n;
     } ks[] = {
-        {&m->k_embed, "embed"},          {&m->k_rmsnorm, "rmsnorm"},
-        {&m->k_matvec, "matvec"},        {&m->k_rope, "rope"},
-        {&m->k_kv, "kv_store"},          {&m->k_scores, "attn_scores"},
-        {&m->k_softmax, "attn_softmax"}, {&m->k_attnout, "attn_out"},
-        {&m->k_add, "add_inplace"},      {&m->k_swiglu, "swiglu"},
+        {&m->k_embed, "embed"},           {&m->k_rmsnorm, "rmsnorm"},  {&m->k_matvec, "matvec"},
+        {&m->k_matvec_acc, "matvec_acc"}, {&m->k_qkv, "qkv"},          {&m->k_ffn, "ffn"},
+        {&m->k_rope_kv, "rope_kv"},       {&m->k_flash, "flash_attn"}, {&m->k_argmax, "argmax"},
     };
     for (unsigned i = 0; i < sizeof ks / sizeof ks[0]; i++)
         if (nvprog_load(cc, cubin, clen, ks[i].n, ks[i].p) != 0)
@@ -133,7 +132,8 @@ int llama_load(llama_t *m, nvrm_t *rm, nvcompute_t *cc, const gguf_ctx_t *g, con
         nvmem_alloc(rm, c->ffn * 4, 0, &m->hu) || nvmem_alloc(rm, c->ffn * 4, 0, &m->hb) ||
         nvmem_alloc(rm, c->dim * 4, 0, &m->ffout) ||
         nvmem_alloc(rm, (uint64_t)c->n_heads * c->max_seq * 4, 0, &m->scores) ||
-        nvmem_alloc(rm, c->vocab * 4, 1, &m->logits))
+        nvmem_alloc(rm, c->vocab * 4, 0, &m->logits) || /* GPU-only now */
+        nvmem_alloc(rm, 0x1000, 1, &m->argmax_out))     /* 1 int, CPU-read */
         return -1;
     return 0;
 }
@@ -147,7 +147,23 @@ static int matvec(llama_t *m, nvbuf_t *out, nvbuf_t *W, nvbuf_t *x, uint32_t n_o
     a_ptr(&a, x->gpu_va);
     a_i32(&a, (int)n_out);
     a_i32(&a, (int)n_in);
-    return nvprog_launch(&m->k_matvec, CEIL_DIV(n_out, 256), 1, 1, 256, 1, 1, a.buf, a.off);
+    /* warp (32 threads) per output row; 128-thread blocks = 4 rows/block */
+    return nvprog_launch(&m->k_matvec, CEIL_DIV(n_out * 32, 128), 1, 1, 128, 1, 1, a.buf, a.off);
+}
+
+/* out += W·x (projection folded with a residual add) */
+static int matvec_acc(llama_t *m, nvbuf_t *out, nvbuf_t *W, nvbuf_t *x, uint32_t n_out,
+                      uint32_t n_in)
+{
+    args_t a;
+    a_reset(&a);
+    a_ptr(&a, out->gpu_va);
+    a_ptr(&a, W->gpu_va);
+    a_ptr(&a, x->gpu_va);
+    a_i32(&a, (int)n_out);
+    a_i32(&a, (int)n_in);
+    return nvprog_launch(&m->k_matvec_acc, CEIL_DIV(n_out * 32, 128), 1, 1, 128, 1, 1, a.buf,
+                         a.off);
 }
 
 static int rmsnorm(llama_t *m, nvbuf_t *out, nvbuf_t *x, nvbuf_t *w)
@@ -159,7 +175,7 @@ static int rmsnorm(llama_t *m, nvbuf_t *out, nvbuf_t *x, nvbuf_t *w)
     a_ptr(&a, w->gpu_va);
     a_i32(&a, (int)m->cfg.dim);
     a_f32(&a, m->cfg.eps);
-    return nvprog_launch(&m->k_rmsnorm, 1, 1, 1, 1, 1, 1, a.buf, a.off);
+    return nvprog_launch(&m->k_rmsnorm, 1, 1, 1, 32, 1, 1, a.buf, a.off);
 }
 
 #define DBG(step)                                                                                  \
@@ -175,6 +191,9 @@ int llama_decode(llama_t *m, int token, int pos)
     args_t a;
     const uint32_t dim = c->dim, kvd = c->kv_dim, ffn = c->ffn;
     unsigned _L = 99;
+
+    /* batch the whole token's kernels into one GPU submission (one CPU wait). */
+    nvcompute_begin(m->cc);
 
     /* embed */
     DBG("embed");
@@ -199,123 +218,80 @@ int llama_decode(llama_t *m, int token, int pos)
         DBG("attn_norm");
         if (rmsnorm(m, &m->xn, &m->x, &ly->attn_norm))
             return -1;
-        DBG("q");
-        if (matvec(m, &m->q, &ly->wq, &m->xn, dim, dim))
-            return -1;
-        DBG("k");
-        if (matvec(m, &m->k, &ly->wk, &m->xn, kvd, dim))
-            return -1;
-        DBG("v");
-        if (matvec(m, &m->v, &ly->wv, &m->xn, kvd, dim))
-            return -1;
-
-        /* rope q and k */
-        DBG("rope_q");
+        DBG("qkv");
         a_reset(&a);
         a_ptr(&a, m->q.gpu_va);
-        a_i32(&a, (int)c->n_heads);
-        a_i32(&a, (int)c->head_dim);
-        a_i32(&a, pos);
-        a_f32(&a, c->rope_theta);
-        if (nvprog_launch(&m->k_rope, CEIL_DIV(c->n_heads * c->head_dim / 2, 256), 1, 1, 256, 1, 1,
-                          a.buf, a.off))
-            return -1;
-        DBG("rope_k");
-        a_reset(&a);
-        a_ptr(&a, m->k.gpu_va);
-        a_i32(&a, (int)c->n_kv);
-        a_i32(&a, (int)c->head_dim);
-        a_i32(&a, pos);
-        a_f32(&a, c->rope_theta);
-        if (nvprog_launch(&m->k_rope, CEIL_DIV(c->n_kv * c->head_dim / 2, 256), 1, 1, 256, 1, 1,
-                          a.buf, a.off))
-            return -1;
-
-        /* store k,v into cache (use raw gpu addresses for cache slices) */
-        DBG("kv_store");
-        a_reset(&a);
-        a_ptr(&a, kc);
-        a_ptr(&a, vc);
         a_ptr(&a, m->k.gpu_va);
         a_ptr(&a, m->v.gpu_va);
-        a_i32(&a, pos);
+        a_ptr(&a, ly->wq.gpu_va);
+        a_ptr(&a, ly->wk.gpu_va);
+        a_ptr(&a, ly->wv.gpu_va);
+        a_ptr(&a, m->xn.gpu_va);
+        a_i32(&a, (int)dim);
         a_i32(&a, (int)kvd);
-        if (nvprog_launch(&m->k_kv, CEIL_DIV(kvd, 256), 1, 1, 256, 1, 1, a.buf, a.off))
-            return -1;
-
-        /* attention */
-        float scale = 1.0f / sqrtf((float)c->head_dim);
-        DBG("scores");
-        a_reset(&a);
-        a_ptr(&a, m->scores.gpu_va);
-        a_ptr(&a, m->q.gpu_va);
-        a_ptr(&a, kc);
-        a_i32(&a, pos);
-        a_i32(&a, (int)c->n_heads);
-        a_i32(&a, (int)c->n_kv);
-        a_i32(&a, (int)c->head_dim);
-        a_i32(&a, (int)c->max_seq);
-        a_f32(&a, scale);
-        if (nvprog_launch(&m->k_scores, c->n_heads, CEIL_DIV(pos + 1, 256), 1, 256, 1, 1, a.buf,
+        a_i32(&a, (int)dim);
+        if (nvprog_launch(&m->k_qkv, CEIL_DIV((dim + 2 * kvd) * 32, 128), 1, 1, 128, 1, 1, a.buf,
                           a.off))
             return -1;
 
-        DBG("softmax");
+        /* fused RoPE(q) + RoPE(k) + KV-cache store */
+        DBG("rope_kv");
         a_reset(&a);
-        a_ptr(&a, m->scores.gpu_va);
+        a_ptr(&a, m->q.gpu_va);
+        a_ptr(&a, m->k.gpu_va);
+        a_ptr(&a, m->v.gpu_va);
+        a_ptr(&a, kc);
+        a_ptr(&a, vc);
+        a_i32(&a, (int)c->n_heads);
+        a_i32(&a, (int)c->n_kv);
+        a_i32(&a, (int)c->head_dim);
         a_i32(&a, pos);
-        a_i32(&a, (int)c->max_seq);
-        if (nvprog_launch(&m->k_softmax, c->n_heads, 1, 1, 1, 1, 1, a.buf, a.off))
-            return -1;
+        a_f32(&a, c->rope_theta);
+        a_i32(&a, (int)kvd);
+        {
+            uint32_t rk_threads = c->n_heads * c->head_dim / 2 + c->n_kv * c->head_dim / 2 + kvd;
+            if (nvprog_launch(&m->k_rope_kv, CEIL_DIV(rk_threads, 256), 1, 1, 256, 1, 1, a.buf,
+                              a.off))
+                return -1;
+        }
 
-        DBG("attn_out");
+        /* fused flash attention (scores + softmax + weighted sum of v) */
+        float scale = 1.0f / sqrtf((float)c->head_dim);
+        DBG("flash_attn");
         a_reset(&a);
         a_ptr(&a, m->att.gpu_va);
-        a_ptr(&a, m->scores.gpu_va);
+        a_ptr(&a, m->q.gpu_va);
+        a_ptr(&a, kc);
         a_ptr(&a, vc);
         a_i32(&a, pos);
         a_i32(&a, (int)c->n_heads);
         a_i32(&a, (int)c->n_kv);
         a_i32(&a, (int)c->head_dim);
-        a_i32(&a, (int)c->max_seq);
-        if (nvprog_launch(&m->k_attnout, c->n_heads, 1, 1, c->head_dim, 1, 1, a.buf, a.off))
+        a_i32(&a, (int)kvd);
+        a_f32(&a, scale);
+        if (nvprog_launch(&m->k_flash, c->n_heads, 1, 1, 32, 1, 1, a.buf, a.off))
             return -1;
+        /* attn output projection folded with the residual add: x += Wo·att */
         DBG("wo");
-        if (matvec(m, &m->proj, &ly->wo, &m->att, dim, dim))
-            return -1;
-        /* x += proj */
-        a_reset(&a);
-        a_ptr(&a, m->x.gpu_va);
-        a_ptr(&a, m->proj.gpu_va);
-        a_i32(&a, (int)dim);
-        if (nvprog_launch(&m->k_add, CEIL_DIV(dim, 256), 1, 1, 256, 1, 1, a.buf, a.off))
+        if (matvec_acc(m, &m->x, &ly->wo, &m->att, dim, dim))
             return -1;
 
-        /* FFN */
+        /* FFN: norm, fused gate+up+SwiGLU, then down folded with the residual */
         DBG("ffn_norm");
         if (rmsnorm(m, &m->xn, &m->x, &ly->ffn_norm))
             return -1;
-        DBG("gate");
-        if (matvec(m, &m->hg, &ly->wgate, &m->xn, ffn, dim))
-            return -1;
-        DBG("up");
-        if (matvec(m, &m->hu, &ly->wup, &m->xn, ffn, dim))
-            return -1;
+        DBG("ffn");
         a_reset(&a);
         a_ptr(&a, m->hb.gpu_va);
-        a_ptr(&a, m->hg.gpu_va);
-        a_ptr(&a, m->hu.gpu_va);
+        a_ptr(&a, ly->wgate.gpu_va);
+        a_ptr(&a, ly->wup.gpu_va);
+        a_ptr(&a, m->xn.gpu_va);
         a_i32(&a, (int)ffn);
-        if (nvprog_launch(&m->k_swiglu, CEIL_DIV(ffn, 256), 1, 1, 256, 1, 1, a.buf, a.off))
+        a_i32(&a, (int)dim);
+        if (nvprog_launch(&m->k_ffn, CEIL_DIV(ffn * 32, 128), 1, 1, 128, 1, 1, a.buf, a.off))
             return -1;
         DBG("down");
-        if (matvec(m, &m->ffout, &ly->wdown, &m->hb, dim, ffn))
-            return -1;
-        a_reset(&a);
-        a_ptr(&a, m->x.gpu_va);
-        a_ptr(&a, m->ffout.gpu_va);
-        a_i32(&a, (int)dim);
-        if (nvprog_launch(&m->k_add, CEIL_DIV(dim, 256), 1, 1, 256, 1, 1, a.buf, a.off))
+        if (matvec_acc(m, &m->x, &ly->wdown, &m->hb, dim, ffn))
             return -1;
     }
 
@@ -325,23 +301,24 @@ int llama_decode(llama_t *m, int token, int pos)
     if (matvec(m, &m->logits, &m->tok_embd, &m->xn, c->vocab, dim))
         return -1;
 
-    /* argmax on CPU over the mapped logits buffer */
-    volatile float *lg = (volatile float *)m->logits.cpu;
-    int best = 0;
-    float bv = lg[0];
-    for (uint32_t i = 1; i < c->vocab; i++)
-        if (lg[i] > bv)
-        {
-            bv = lg[i];
-            best = (int)i;
-        }
-    return best;
+    /* GPU argmax -> argmax_out[0] (so the CPU reads back one int, not 513 KB) */
+    a_reset(&a);
+    a_ptr(&a, m->argmax_out.gpu_va);
+    a_ptr(&a, m->logits.gpu_va);
+    a_i32(&a, (int)c->vocab);
+    if (nvprog_launch(&m->k_argmax, 1, 1, 1, 32, 1, 1, a.buf, a.off))
+        return -1;
+
+    /* run the whole batch and wait once */
+    if (nvcompute_end(m->cc))
+        return -1;
+    return *(volatile int *)m->argmax_out.cpu;
 }
 
 void llama_free(llama_t *m)
 {
-    nvprog_t *ps[] = {&m->k_embed,  &m->k_rmsnorm, &m->k_matvec,  &m->k_rope, &m->k_kv,
-                      &m->k_scores, &m->k_softmax, &m->k_attnout, &m->k_add,  &m->k_swiglu};
+    nvprog_t *ps[] = {&m->k_embed, &m->k_rmsnorm, &m->k_matvec, &m->k_matvec_acc, &m->k_qkv,
+                      &m->k_ffn,   &m->k_rope_kv, &m->k_flash,  &m->k_argmax};
     for (unsigned i = 0; i < sizeof ps / sizeof ps[0]; i++)
         nvprog_free(ps[i]);
     /* VRAM buffers are reclaimed when the RM client is freed at nvrm_close. */

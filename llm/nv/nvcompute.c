@@ -67,9 +67,16 @@ int nvcompute_init(nvchan_t *ch, nvcompute_t *cc)
 
     if (nvmem_alloc(cc->rm, 0x1000, 1, &cc->sem) != 0)
         return -2;
-    if (nvmem_alloc(cc->rm, 0x10000, 1, &cc->pb) != 0)
+    if (nvmem_alloc(cc->rm, 0x40000, 1, &cc->pb) != 0)
         return -3;
     *(volatile uint32_t *)cc->sem.cpu = 0;
+
+    /* QMD ring: one slot per in-flight launch so batched launches don't clobber
+     * each other's QMDs before the GPU reads them. */
+    cc->qmd_slot_sz = 0x400; /* QMD(0x100) + cbank0 driver region + args */
+    cc->qmd_slots = 1024;
+    if (nvmem_alloc(cc->rm, (uint64_t)cc->qmd_slot_sz * cc->qmd_slots, 1, &cc->qmd_ring) != 0)
+        return -4;
     return 0;
 }
 
@@ -163,15 +170,15 @@ int nvprog_load(nvcompute_t *cc, const uint8_t *cubin, size_t len, const char *k
     qmd_set(q, QMD_REGISTER_COUNT_V, e.regs);
     qmd_set(q, QMD_SHADER_LOCAL_MEMORY_HIGH_SIZE, slm);
     qmd_set(q, QMD_QMD_GROUP_ID, 0x3f);
-    qmd_set(q, QMD_INVALIDATE_TEXTURE_HEADER_CACHE, 1);
-    qmd_set(q, QMD_INVALIDATE_TEXTURE_SAMPLER_CACHE, 1);
-    qmd_set(q, QMD_INVALIDATE_TEXTURE_DATA_CACHE, 1);
+    /* We use no textures, and each launch has its own constant-bank slot, so the
+     * texture/const invalidates are unnecessary. A per-QMD L1_SYSMEMBAR costs
+     * ~100us/launch; the dependent-QMD chain already orders producer→consumer, so
+     * a lighter L1_MEMBAR suffices for cross-kernel visibility. */
     qmd_set(q, QMD_INVALIDATE_SHADER_DATA_CACHE, 1);
     qmd_set(q, QMD_API_VISIBLE_CALL_LIMIT, 1);
     qmd_set(q, QMD_SAMPLER_INDEX, 1);
     qmd_set(q, QMD_BARRIER_COUNT, 1);
-    qmd_set(q, QMD_CWD_MEMBAR_TYPE, 1);
-    qmd_set(q, QMD_CONSTANT_BUFFER_INVALIDATE(0), 1);
+    qmd_set(q, QMD_CWD_MEMBAR_TYPE, 3 /* L1_MEMBAR */);
     qmd_set(q, QMD_MIN_SM_CONFIG_SHARED_MEM_SIZE, smem_cfg);
     qmd_set(q, QMD_TARGET_SM_CONFIG_SHARED_MEM_SIZE, smem_cfg);
     qmd_set(q, QMD_MAX_SM_CONFIG_SHARED_MEM_SIZE, 0x1a);
@@ -202,71 +209,83 @@ int nvprog_load(nvcompute_t *cc, const uint8_t *cubin, size_t len, const char *k
     return 0;
 }
 
-int nvprog_launch(nvprog_t *p, uint32_t gx, uint32_t gy, uint32_t gz, uint32_t bx, uint32_t by,
-                  uint32_t bz, const void *params, uint32_t params_sz)
+/* Copy the program's template QMD into the next ring slot and patch grid/block,
+ * blockDim/gridDim, kernel args, and the constant-bank-0 pointer (-> this slot).
+ * Returns the slot's GPU address. */
+static uint64_t fill_qmd_slot(nvcompute_t *cc, nvprog_t *p, uint32_t gx, uint32_t gy, uint32_t gz,
+                              uint32_t bx, uint32_t by, uint32_t bz, const void *params,
+                              uint32_t params_sz, uint8_t **out_base)
 {
-    nvcompute_t *cc = p->cc;
-    uint8_t *q = (uint8_t *)p->qmd.cpu;
+    uint32_t slot = cc->next_slot++;
+    uint8_t *base = (uint8_t *)cc->qmd_ring.cpu + (uint64_t)slot * cc->qmd_slot_sz;
+    uint64_t gpu = cc->qmd_ring.gpu_va + (uint64_t)slot * cc->qmd_slot_sz;
+    *out_base = base;
 
-    qmd_set(q, QMD_CTA_RASTER_WIDTH, gx);
-    qmd_set(q, QMD_CTA_RASTER_HEIGHT, gy);
-    qmd_set(q, QMD_CTA_RASTER_DEPTH, gz);
-    qmd_set(q, QMD_CTA_THREAD_DIMENSION0, bx);
-    qmd_set(q, QMD_CTA_THREAD_DIMENSION1, by);
-    qmd_set(q, QMD_CTA_THREAD_DIMENSION2, bz);
+    /* QMD + the cbank0 driver region (windows etc.); args land past param_base. */
+    memcpy(base, p->qmd.cpu, p->qmd_sz + p->param_base);
+    qmd_set(base, QMD_CTA_RASTER_WIDTH, gx);
+    qmd_set(base, QMD_CTA_RASTER_HEIGHT, gy);
+    qmd_set(base, QMD_CTA_RASTER_DEPTH, gz);
+    qmd_set(base, QMD_CTA_THREAD_DIMENSION0, bx);
+    qmd_set(base, QMD_CTA_THREAD_DIMENSION1, by);
+    qmd_set(base, QMD_CTA_THREAD_DIMENSION2, bz);
 
-    /* Driver constant bank 0 provides blockDim/gridDim to nvcc-compiled kernels:
-     * c[0x0][0x0..0x8]=blockDim.{x,y,z}, c[0x0][0xc..0x14]=gridDim.{x,y,z}. */
-    uint32_t *cb0 = (uint32_t *)((uint8_t *)p->qmd.cpu + p->qmd_sz);
+    uint32_t *cb0 = (uint32_t *)(base + p->qmd_sz);
     cb0[0] = bx;
     cb0[1] = by;
     cb0[2] = bz;
     cb0[3] = gx;
     cb0[4] = gy;
     cb0[5] = gz;
-
     if (params && params_sz)
-        memcpy((uint8_t *)p->qmd.cpu + p->qmd_sz + p->param_base, params, params_sz);
+        memcpy(base + p->qmd_sz + p->param_base, params, params_sz);
 
-    pb_t pb = {(volatile uint32_t *)cc->pb.cpu, 0};
+    uint64_t cb0_gpu = gpu + p->qmd_sz;
+    qmd_set(base, QMD_CONSTANT_BUFFER_ADDR_LOWER(0), (uint32_t)cb0_gpu);
+    qmd_set(base, QMD_CONSTANT_BUFFER_ADDR_UPPER(0), (uint32_t)(cb0_gpu >> 32));
+    return gpu;
+}
+
+/* One-time (per channel) object + shader-memory-window setup, and per-batch
+ * shader-local-memory + cache-invalidate preamble. */
+static void emit_preamble(nvcompute_t *cc, pb_t *pb)
+{
     if (!cc->obj_set)
     {
-        mhdr(&pb, 1, NVC6C0_SET_OBJECT, 1);
-        mval(&pb, ADA_COMPUTE_A);
-        /* Program the HW shader local/shared memory address windows (required
-         * before any shared-memory kernel, else SKEDCHECK17_MEMORY_WINDOW_OVERLAP). */
-        mhdr(&pb, 1, NVC6C0_SET_SHADER_LOCAL_MEMORY_WINDOW_A, 2);
-        mval(&pb, (uint32_t)(LOCAL_MEM_WINDOW >> 32));
-        mval(&pb, (uint32_t)LOCAL_MEM_WINDOW);
-        mhdr(&pb, 1, NVC6C0_SET_SHADER_SHARED_MEMORY_WINDOW_A, 2);
-        mval(&pb, (uint32_t)(SHARED_MEM_WINDOW >> 32));
-        mval(&pb, (uint32_t)SHARED_MEM_WINDOW);
+        mhdr(pb, 1, NVC6C0_SET_OBJECT, 1);
+        mval(pb, ADA_COMPUTE_A);
+        /* HW shader local/shared memory windows (else SKEDCHECK17_MEMORY_WINDOW_OVERLAP). */
+        mhdr(pb, 1, NVC6C0_SET_SHADER_LOCAL_MEMORY_WINDOW_A, 2);
+        mval(pb, (uint32_t)(LOCAL_MEM_WINDOW >> 32));
+        mval(pb, (uint32_t)LOCAL_MEM_WINDOW);
+        mhdr(pb, 1, NVC6C0_SET_SHADER_SHARED_MEMORY_WINDOW_A, 2);
+        mval(pb, (uint32_t)(SHARED_MEM_WINDOW >> 32));
+        mval(pb, (uint32_t)SHARED_MEM_WINDOW);
         cc->obj_set = 1;
     }
-    mhdr(&pb, 1, NVC6C0_SET_SHADER_LOCAL_MEMORY_A, 2);
-    mval(&pb, (uint32_t)(cc->lmem.gpu_va >> 32));
-    mval(&pb, (uint32_t)cc->lmem.gpu_va);
-    mhdr(&pb, 1, NVC6C0_SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A, 3);
-    mval(&pb, (uint32_t)((uint64_t)cc->lmem_per_tpc >> 32));
-    mval(&pb, cc->lmem_per_tpc);
-    mval(&pb, 0xff);
-    mhdr(&pb, 1, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI, 1);
-    mval(&pb, (1u << 0) | (1u << 4) | (1u << 12));
-    mhdr(&pb, 1, NVC6C0_SEND_PCAS_A, 1);
-    mval(&pb, (uint32_t)(p->qmd.gpu_va >> 8));
-    mhdr(&pb, 1, NVC6C0_SEND_SIGNALING_PCAS2_B, 1);
-    mval(&pb, NVC6C0_SEND_SIGNALING_PCAS2_B_PCAS_ACTION_PREFETCH_SCHEDULE);
+    mhdr(pb, 1, NVC6C0_SET_SHADER_LOCAL_MEMORY_A, 2);
+    mval(pb, (uint32_t)(cc->lmem.gpu_va >> 32));
+    mval(pb, (uint32_t)cc->lmem.gpu_va);
+    mhdr(pb, 1, NVC6C0_SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A, 3);
+    mval(pb, (uint32_t)((uint64_t)cc->lmem_per_tpc >> 32));
+    mval(pb, cc->lmem_per_tpc);
+    mval(pb, 0xff);
+    mhdr(pb, 1, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI, 1);
+    mval(pb, (1u << 0) | (1u << 4) | (1u << 12));
+}
 
-    uint32_t want = ++cc->sem_val;
-    uint64_t sva = cc->sem.gpu_va;
-    mhdr(&pb, 0, NVC56F_SEMAPHOREA, 4);
-    mval(&pb, (uint32_t)(sva >> 32));
-    mval(&pb, (uint32_t)(sva & 0xFFFFFFFCu));
-    mval(&pb, want);
-    mval(&pb, NVC56F_SEMAPHORED_OPERATION_RELEASE | (NVC56F_SEMAPHORED_RELEASE_SIZE_4BYTE << 24));
+/* Point the previous QMD's dependent slot at `next_gpu` so it launches when the
+ * previous finishes — chains kernels back-to-back with no host/pipeline stall. */
+static void chain_qmd(uint8_t *prev, uint64_t next_gpu)
+{
+    qmd_set(prev, QMD_DEPENDENT_QMD0_POINTER, next_gpu >> 8);
+    qmd_set(prev, QMD_DEPENDENT_QMD0_ACTION, 1);
+    qmd_set(prev, QMD_DEPENDENT_QMD0_PREFETCH, 1);
+    qmd_set(prev, QMD_DEPENDENT_QMD0_ENABLE, 1);
+}
 
-    nvchan_submit(cc->ch, cc->pb.gpu_va, pb.n);
-
+static int wait_sem(nvcompute_t *cc, uint32_t want)
+{
     volatile uint32_t *semp = (volatile uint32_t *)cc->sem.cpu;
     struct timespec t0, now;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -276,6 +295,95 @@ int nvprog_launch(nvprog_t *p, uint32_t gx, uint32_t gy, uint32_t gz, uint32_t b
         if ((now.tv_sec - t0.tv_sec) + (now.tv_nsec - t0.tv_nsec) / 1e9 > 10.0)
             return -5;
     }
+    return 0;
+}
+
+/* Close out the current QMD chain: the last QMD releases a completion semaphore,
+ * then submit (dispatches only the head QMD) and wait once for the whole chain. */
+static int flush_pb(nvcompute_t *cc)
+{
+    if (!cc->chain_prev)
+        return 0;
+    uint32_t want = ++cc->sem_val;
+    uint8_t *last = (uint8_t *)cc->chain_prev;
+    uint64_t sva = cc->sem.gpu_va;
+    qmd_set(last, QMD_RELEASE0_ADDRESS_LOWER, (uint32_t)sva);
+    qmd_set(last, QMD_RELEASE0_ADDRESS_UPPER, (uint32_t)(sva >> 32));
+    qmd_set(last, QMD_RELEASE0_PAYLOAD_LOWER, want);
+    qmd_set(last, QMD_RELEASE0_STRUCTURE_SIZE, 2);
+    qmd_set(last, QMD_RELEASE0_PAYLOAD64B, 1);
+    qmd_set(last, QMD_RELEASE0_ENABLE, 1);
+
+    nvchan_submit(cc->ch, cc->pb.gpu_va, cc->pb_n);
+    int r = wait_sem(cc, want);
+    cc->pb_n = 0;
+    cc->next_slot = 0;
+    cc->batch_setup = 0;
+    cc->chain_prev = 0;
+    return r;
+}
+
+int nvcompute_begin(nvcompute_t *cc)
+{
+    cc->batching = 1;
+    cc->pb_n = 0;
+    cc->next_slot = 0;
+    cc->batch_setup = 0;
+    cc->chain_prev = 0;
+    return 0;
+}
+
+int nvcompute_end(nvcompute_t *cc)
+{
+    int r = flush_pb(cc);
+    cc->batching = 0;
+    return r;
+}
+
+int nvprog_launch(nvprog_t *p, uint32_t gx, uint32_t gy, uint32_t gz, uint32_t bx, uint32_t by,
+                  uint32_t bz, const void *params, uint32_t params_sz)
+{
+    nvcompute_t *cc = p->cc;
+    int immediate = !cc->batching;
+    if (immediate)
+    {
+        cc->pb_n = 0;
+        cc->next_slot = 0;
+        cc->batch_setup = 0;
+        cc->chain_prev = 0;
+    }
+    else if (cc->next_slot >= cc->qmd_slots || cc->pb_n + 64 > (cc->pb.size / 4))
+    {
+        if (flush_pb(cc) != 0)
+            return -5; /* chain full: flush, then start a fresh one */
+    }
+
+    uint8_t *base;
+    uint64_t qmd_gpu = fill_qmd_slot(cc, p, gx, gy, gz, bx, by, bz, params, params_sz, &base);
+
+    pb_t pb = {(volatile uint32_t *)cc->pb.cpu, cc->pb_n};
+    if (!cc->batch_setup)
+    {
+        emit_preamble(cc, &pb);
+        cc->batch_setup = 1;
+    }
+    if (!cc->chain_prev)
+    {
+        /* head of the chain: dispatch it; the rest are pulled via dependency */
+        mhdr(&pb, 1, NVC6C0_SEND_PCAS_A, 1);
+        mval(&pb, (uint32_t)(qmd_gpu >> 8));
+        mhdr(&pb, 1, NVC6C0_SEND_SIGNALING_PCAS2_B, 1);
+        mval(&pb, NVC6C0_SEND_SIGNALING_PCAS2_B_PCAS_ACTION_PREFETCH_SCHEDULE);
+    }
+    else
+    {
+        chain_qmd((uint8_t *)cc->chain_prev, qmd_gpu);
+    }
+    cc->chain_prev = base;
+    cc->pb_n = pb.n;
+
+    if (immediate)
+        return flush_pb(cc);
     return 0;
 }
 
@@ -309,5 +417,7 @@ void nvcompute_free(nvcompute_t *cc)
         nvmem_free(cc->rm, &cc->sem);
     if (cc->pb.gpu_va)
         nvmem_free(cc->rm, &cc->pb);
+    if (cc->qmd_ring.gpu_va)
+        nvmem_free(cc->rm, &cc->qmd_ring);
     memset(cc, 0, sizeof *cc);
 }
