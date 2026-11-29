@@ -13,10 +13,12 @@
 #include "class/clc361.h" /* TURING_USERMODE_A doorbell (NVC361_NOTIFY_CHANNEL_PENDING) */
 #include "class/clc56f.h" /* AMPERE_CHANNEL_GPFIFO_A methods + Nvc56fControl (USERD) + GP_ENTRY */
 #include "class/clc6c0.h" /* ADA_COMPUTE_A (NVC6C0) compute methods */
-#include "ctrl/ctrl2080/ctrl2080gpu.h"    /* NV2080_CTRL_CMD_GPU_GET_GID_INFO + params */
-#include "ctrl/ctrl2080/ctrl2080gr.h"     /* NV2080_CTRL_CMD_GR_GET_INFO (topology) */
-#include "ctrl/ctrla06c.h"                /* KEPLER_CHANNEL_GROUP_A: GPFIFO_SCHEDULE + params */
-#include "ctrl/ctrlc36f.h"                /* GET_WORK_SUBMIT_TOKEN + params */
+#include "ctrl/ctrl2080/ctrl2080clk.h"  /* NV2080_CTRL_CMD_CLK_PMUMON_* (actual clock readback) */
+#include "ctrl/ctrl2080/ctrl2080gpu.h"  /* NV2080_CTRL_CMD_GPU_GET_GID_INFO + params */
+#include "ctrl/ctrl2080/ctrl2080gr.h"   /* NV2080_CTRL_CMD_GR_GET_INFO (topology) */
+#include "ctrl/ctrl2080/ctrl2080perf.h" /* NV2080_CTRL_CMD_PERF_BOOST (sticky max-clock request) */
+#include "ctrl/ctrla06c.h"              /* KEPLER_CHANNEL_GROUP_A: GPFIFO_SCHEDULE + params */
+#include "ctrl/ctrlc36f.h"              /* GET_WORK_SUBMIT_TOKEN + params */
 #include "nv-unix-nvos-params-wrappers.h" /* nv_ioctl_nvos{02,33}_parameters_with_fd */
 #include "uvm_ioctl.h"                    /* UVM_* commands + *_PARAMS */
 #include "uvm_linux_ioctl.h"              /* UVM_INITIALIZE + UVM_INITIALIZE_PARAMS */

@@ -51,6 +51,9 @@ typedef struct
 int nvcompute_init(nvchan_t *ch, nvcompute_t *cc);
 void nvcompute_free(nvcompute_t *cc);
 
+/* Read actual GPC + DRAM clocks in MHz (PMUMON). 0 on success. */
+int nvcompute_read_clock(nvcompute_t *cc, uint32_t *gpc_mhz, uint32_t *dram_mhz);
+
 /* Batch mode: launches between begin/end are accumulated into one pushbuffer,
  * serialized on the GPU, and awaited once. begin returns 0 on success; end
  * submits + waits and returns 0 on success, <0 on timeout. */

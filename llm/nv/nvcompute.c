@@ -53,11 +53,81 @@ static uint32_t gr_info(nvrm_t *rm, uint32_t index)
     return info.data;
 }
 
+/* Request max clocks. On GSP GPUs all clock/VF arbitration lives in GSP firmware;
+ * a client raises clocks by issuing a sticky perf boost (what the CUDA driver
+ * does on cudaSetDevice: BOOST_TO_MAX + DURATION_INFINITE). One call, sticky
+ * until cleared. NOTE: GSP currently accepts this (NV_OK) but does not appear to
+ * raise the memory clock under GPUOS -- see the GSP boot-handshake note below;
+ * this call is correct and becomes effective once that is addressed. */
+/* Request max clocks (what the CUDA driver does on cudaSetDevice). NOTE: on GSP
+ * GPUs the clock governor lives in GSP firmware. Under GPUOS, GSP accepts this
+ * (NV_OK) but does NOT raise clocks -- verified against PERF_BOOST, RATED_TDP
+ * force-lock, AND a faithful replay of the exact perf-limits-set blob that
+ * `nvidia-smi -lmc` sends on this same open driver. The blocker is GSP's
+ * boot-time handshake (system_info/registry/power-state leaving the arbiter
+ * conservative), not the control. This call is correct and becomes effective
+ * once that handshake is made faithful. */
+/* Read actual GPC + DRAM clocks (MHz) via the PMUMON clock sampler. Returns 0 on
+ * success. Clock observability for the GSP-perf investigation. */
+static int read_gpu_clock(nvrm_t *rm, uint32_t *gpc_mhz, uint32_t *dram_mhz)
+{
+    NV2080_CTRL_CLK_PMUMON_CLK_DOMAINS_GET_SAMPLES_PARAMS *p = malloc(sizeof *p);
+    if (!p)
+        return -1;
+    memset(p, 0, sizeof *p);
+    int r = nvrm_control(rm, rm->subdevice, NV2080_CTRL_CMD_CLK_PMUMON_CLK_DOMAINS_GET_SAMPLES, p,
+                         sizeof *p);
+    int ok = -1;
+    if (r == 0)
+    {
+        uint32_t ns = p->super.numSamples;
+        if (ns == 0)
+            ns = 1; /* some impls fill samples[0] without advancing numSamples */
+        for (int i = (int)ns - 1; i >= 0; i--)
+        {
+            uint32_t g = p->samples[i].gpcClkFreqKHz, d = p->samples[i].dramClkFreqKHz;
+            if (g && g != 0xffffffffu)
+            {
+                *gpc_mhz = g / 1000;
+                *dram_mhz = (d != 0xffffffffu) ? d / 1000 : 0;
+                ok = 0;
+                break;
+            }
+        }
+    }
+    free(p);
+    return (ok == 0) ? 0 : r ? r : -2;
+}
+
+/* GPUOS provides nv_printf; the host build does not. Weak so both link; the
+ * clock log is simply skipped on host. */
+__attribute__((weak)) int nv_printf(unsigned int, const char *, ...);
+
+static void force_max_clocks(nvrm_t *rm)
+{
+    NV2080_CTRL_PERF_BOOST_PARAMS b;
+    memset(&b, 0, sizeof b);
+    b.flags = NV2080_CTRL_PERF_BOOST_FLAGS_CMD_BOOST_TO_MAX | (1u << 4) /* _CUDA_YES */;
+    b.duration = NV2080_CTRL_PERF_BOOST_DURATION_INFINITE;
+    nvrm_control(rm, rm->subdevice, NV2080_CTRL_CMD_PERF_BOOST, &b, sizeof b);
+
+    uint32_t gpc = 0, dram = 0;
+    int cr = read_gpu_clock(rm, &gpc, &dram);
+    if (nv_printf)
+        nv_printf(0, "[perf] clocks after boost: gpc=%u dram=%u MHz (rd=%d)\n", gpc, dram, cr);
+}
+
+int nvcompute_read_clock(nvcompute_t *cc, uint32_t *gpc_mhz, uint32_t *dram_mhz)
+{
+    return read_gpu_clock(cc->rm, gpc_mhz, dram_mhz);
+}
+
 int nvcompute_init(nvchan_t *ch, nvcompute_t *cc)
 {
     memset(cc, 0, sizeof *cc);
     cc->ch = ch;
     cc->rm = ch->rm;
+    force_max_clocks(cc->rm);
     cc->gpcs = gr_info(cc->rm, NV2080_CTRL_GR_INFO_INDEX_LITTER_NUM_GPCS);
     cc->tpc_per_gpc = gr_info(cc->rm, NV2080_CTRL_GR_INFO_INDEX_LITTER_NUM_TPC_PER_GPC);
     cc->sm_per_tpc = gr_info(cc->rm, NV2080_CTRL_GR_INFO_INDEX_LITTER_NUM_SM_PER_TPC);
@@ -299,15 +369,37 @@ static void chain_qmd(uint8_t *prev, uint64_t next_gpu)
  * (no GPUOS runtime) links and skips it. */
 __attribute__((weak)) void gpuos_poll_isr(void);
 
+static inline uint64_t ws_rdtsc(void)
+{
+    unsigned lo, hi;
+    __asm__ __volatile__("lfence; rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+/* The completion semaphore is written directly to memory by the GPU's RELEASE0
+ * unit -- it becomes visible with no interrupt servicing. So spin on the memory
+ * value and only service GSP (rm_isr) occasionally (~30us), to drain async GSP
+ * events and surface channel faults before the 10s timeout. Calling rm_isr every
+ * spin costs several BAR0 MMIO reads (VM-exits under vfio) for nothing. */
 static int wait_sem(nvcompute_t *cc, uint32_t want)
 {
     volatile uint32_t *semp = (volatile uint32_t *)cc->sem.cpu;
     struct timespec t0, now;
+    uint64_t last_poll = 0;
+    const uint64_t POLL_IVL = 90000; /* ~30us @3GHz */
     clock_gettime(CLOCK_MONOTONIC, &t0);
     while (*semp < want)
     {
-        if (gpuos_poll_isr)
+        uint64_t nowc = ws_rdtsc();
+        if (gpuos_poll_isr && nowc - last_poll >= POLL_IVL)
+        {
             gpuos_poll_isr();
+            last_poll = nowc;
+        }
+        else
+        {
+            __asm__ __volatile__("pause");
+        }
         clock_gettime(CLOCK_MONOTONIC, &now);
         if ((now.tv_sec - t0.tv_sec) + (now.tv_nsec - t0.tv_nsec) / 1e9 > 10.0)
             return -5;
