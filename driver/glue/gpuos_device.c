@@ -149,5 +149,14 @@ int gpuos_gpu_init_adapter(nvidia_stack_t *sp, unsigned char bus, unsigned char 
     }
 
     nv_printf(0, "[gpuos] *** rm_init_adapter() SUCCEEDED ***\n");
+
+    /* Expose sp + nv to the RM escape glue so the LLM engine's HAL can issue
+     * rm_ioctl()s directly (no syscall). */
+    {
+        extern void gpuos_rm_register_gpu(nvidia_stack_t *, nv_state_t *);
+        extern int gpuos_rm_selftest(void);
+        gpuos_rm_register_gpu(sp, nv);
+        gpuos_rm_selftest();
+    }
     return 0;
 }

@@ -37,16 +37,8 @@ int nvmem_alloc(nvrm_t *rm, uint64_t size, int cpu_access, nvbuf_t *out)
     /* Map into the GPU virtual address space (UVM range + RM DMA map + UVM map). */
     uint64_t va = nvrm_alloc_va(rm, size, 0x10000);
 
-    UVM_CREATE_EXTERNAL_RANGE_PARAMS cr;
-    memset(&cr, 0, sizeof cr);
-    cr.base = va;
-    cr.length = size;
-    if (nvhal_ioctl(rm->uvm, UVM_CREATE_EXTERNAL_RANGE, &cr, sizeof cr) != 0 || cr.rmStatus != 0)
-    {
-        rm->last_status = cr.rmStatus;
-        return -5;
-    }
-
+    /* RM-managed mapping: RM_MAP_MEMORY_DMA maps the physical memory into the
+     * vaspace at a fixed VA and RM populates the page tables (no UVM). */
     NVOS46_PARAMETERS dma;
     memset(&dma, 0, sizeof dma);
     dma.hClient = rm->client;
@@ -61,24 +53,6 @@ int nvmem_alloc(nvrm_t *rm, uint64_t size, int cpu_access, nvbuf_t *out)
     {
         rm->last_status = dma.status;
         return -6;
-    }
-
-    UVM_MAP_EXTERNAL_ALLOCATION_PARAMS um;
-    memset(&um, 0, sizeof um);
-    um.base = va;
-    um.length = size;
-    um.offset = 0;
-    um.gpuAttributesCount = 1;
-    um.rmCtrlFd = nvhal_fd(rm->ctl);
-    um.hClient = rm->client;
-    um.hMemory = h;
-    for (int i = 0; i < 16; i++)
-        um.perGpuAttributes[0].gpuUuid.uuid[i] = rm->gpu_uuid[i];
-    um.perGpuAttributes[0].gpuMappingType = 1; /* read-write */
-    if (nvhal_ioctl(rm->uvm, UVM_MAP_EXTERNAL_ALLOCATION, &um, sizeof um) != 0 || um.rmStatus != 0)
-    {
-        rm->last_status = um.rmStatus;
-        return -7;
     }
 
     out->gpu_va = va;

@@ -138,27 +138,8 @@ int nvchan_open(nvrm_t *rm, nvchan_t *ch)
         return -8;
     }
 
-    /* Register the channel with UVM. base/length is a *fresh, free* VA window
-     * into which UVM places the channel's own resources (instance block, etc.);
-     * it must not overlap our data mappings, so take a new window from the bump
-     * allocator rather than reusing the ring's VA. */
-    {
-        uint64_t chan_va = nvrm_alloc_va(rm, 0x4000000, 0x200000); /* 64 MiB, 2 MiB-aligned */
-        UVM_REGISTER_CHANNEL_PARAMS rc;
-        memset(&rc, 0, sizeof rc);
-        for (int i = 0; i < 16; i++)
-            rc.gpuUuid.uuid[i] = rm->gpu_uuid[i];
-        rc.rmCtrlFd = nvhal_fd(rm->ctl);
-        rc.hClient = rm->client;
-        rc.hChannel = ch->gpfifo;
-        rc.base = chan_va;
-        rc.length = 0x4000000;
-        if (nvhal_ioctl(rm->uvm, UVM_REGISTER_CHANNEL, &rc, sizeof rc) != 0 || rc.rmStatus != 0)
-        {
-            rm->last_status = rc.rmStatus;
-            return -9;
-        }
-    }
+    /* No UVM_REGISTER_CHANNEL: with an RM-managed vaspace, RM owns the channel's
+     * instance memory and page tables directly. */
 
     /* Schedule the group. */
     {

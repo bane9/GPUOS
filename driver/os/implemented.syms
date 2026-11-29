@@ -76,3 +76,6 @@ nv_free_pages
 nv_alloc_kernel_mapping
 nv_free_kernel_mapping
 os_get_monotonic_time_ns_hr
+nv_get_file_private
+nv_put_file_private
+nv_get_state_ptr_from_nvfp

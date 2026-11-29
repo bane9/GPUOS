@@ -150,23 +150,14 @@ int nvrm_open(nvrm_t *rm, int gpu_index)
     if (!rm->subdevice)
         return -6;
 
-    /* GPU virtual-memory context + an externally-owned, page-faulting vaspace. */
-    NV_MEMORY_VIRTUAL_ALLOCATION_PARAMS vmp;
-    memset(&vmp, 0, sizeof vmp);
-    vmp.limit = 0x1ffffffffffffULL;
-    rm->virtmem = nvrm_alloc(rm, rm->device, NV01_MEMORY_VIRTUAL, &vmp, sizeof vmp, &st);
-    if (!rm->virtmem)
-    {
-        rm->last_status = st;
-        return -7;
-    }
-
+    /* RM-managed vaspace (no UVM): RM owns the page tables and populates them on
+     * RM_MAP_MEMORY_DMA. Create the vaspace first, then a virtual-memory object
+     * bound to it that memory gets DMA-mapped into. */
     NV_VASPACE_ALLOCATION_PARAMETERS vap;
     memset(&vap, 0, sizeof vap);
     vap.vaBase = 0x1000;
     vap.vaSize = 0x1fffffb000000ULL;
-    vap.flags = NV_VASPACE_ALLOCATION_FLAGS_ENABLE_PAGE_FAULTING |
-                NV_VASPACE_ALLOCATION_FLAGS_IS_EXTERNALLY_OWNED;
+    vap.flags = NV_VASPACE_ALLOCATION_FLAGS_NONE;
     rm->vaspace = nvrm_alloc(rm, rm->device, FERMI_VASPACE_A, &vap, sizeof vap, &st);
     if (!rm->vaspace)
     {
@@ -174,63 +165,15 @@ int nvrm_open(nvrm_t *rm, int gpu_index)
         return -8;
     }
 
-    /* UVM: initialize and register this GPU + its vaspace. */
-    rm->uvm = nvhal_open(NVHAL_UVM, 0);
-    rm->uvm2 = nvhal_open(NVHAL_UVM, 0);
-    if (!rm->uvm || !rm->uvm2)
-        return -9;
+    NV_MEMORY_VIRTUAL_ALLOCATION_PARAMS vmp;
+    memset(&vmp, 0, sizeof vmp);
+    vmp.limit = 0x1fffffaffffffULL; /* within the vaspace's vaSize */
+    vmp.hVASpace = rm->vaspace;
+    rm->virtmem = nvrm_alloc(rm, rm->device, NV01_MEMORY_VIRTUAL, &vmp, sizeof vmp, &st);
+    if (!rm->virtmem)
     {
-        UVM_INITIALIZE_PARAMS ip;
-        memset(&ip, 0, sizeof ip);
-        if (nvhal_ioctl(rm->uvm, UVM_INITIALIZE, &ip, sizeof ip) != 0)
-            return -9;
-        UVM_MM_INITIALIZE_PARAMS mip;
-        memset(&mip, 0, sizeof mip);
-        mip.uvmFd = nvhal_fd(rm->uvm);
-        nvhal_ioctl(rm->uvm2, UVM_MM_INITIALIZE, &mip, sizeof mip); /* ok to fail */
-    }
-
-    /* GPU UUID (needed to register with UVM). */
-    {
-        NV2080_CTRL_GPU_GET_GID_INFO_PARAMS gid;
-        memset(&gid, 0, sizeof gid);
-        gid.flags = NV2080_GPU_CMD_GPU_GET_GID_FLAGS_FORMAT_BINARY;
-        gid.length = 16;
-        st = nvrm_control(rm, rm->subdevice, NV2080_CTRL_CMD_GPU_GET_GID_INFO, &gid, sizeof gid);
-        if (st != 0)
-        {
-            rm->last_status = st;
-            return -10;
-        }
-        for (int i = 0; i < 16; i++)
-            rm->gpu_uuid[i] = gid.data[i];
-    }
-
-    {
-        UVM_REGISTER_GPU_PARAMS rg;
-        memset(&rg, 0, sizeof rg);
-        for (int i = 0; i < 16; i++)
-            rg.gpu_uuid.uuid[i] = rm->gpu_uuid[i];
-        rg.rmCtrlFd = nvhal_fd(rm->ctl);
-        rg.hClient = rm->client;
-        if (nvhal_ioctl(rm->uvm, UVM_REGISTER_GPU, &rg, sizeof rg) != 0 || rg.rmStatus != 0)
-        {
-            rm->last_status = rg.rmStatus;
-            return -11;
-        }
-
-        UVM_REGISTER_GPU_VASPACE_PARAMS rv;
-        memset(&rv, 0, sizeof rv);
-        for (int i = 0; i < 16; i++)
-            rv.gpuUuid.uuid[i] = rm->gpu_uuid[i];
-        rv.rmCtrlFd = nvhal_fd(rm->ctl);
-        rv.hClient = rm->client;
-        rv.hVaSpace = rm->vaspace;
-        if (nvhal_ioctl(rm->uvm, UVM_REGISTER_GPU_VASPACE, &rv, sizeof rv) != 0 || rv.rmStatus != 0)
-        {
-            rm->last_status = rv.rmStatus;
-            return -12;
-        }
+        rm->last_status = st;
+        return -7;
     }
 
     rm->va_next = 0x1000000; /* GPU VA bump base (stays <40 bits for a long time) */
