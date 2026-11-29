@@ -1,0 +1,313 @@
+/* Compute kernel launch. See nvcompute.h. Mirrors the proven direct-ioctl path
+ * (tinygrad ops_nv): QMD v03 from cubin metadata, SEND_PCAS launch. */
+#include "nvcompute.h"
+#include "nv_sdk.h"
+#include "qmd_v03.h"
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#define SHARED_MEM_WINDOW 0x729400000000ULL
+#define LOCAL_MEM_WINDOW 0x729300000000ULL
+#define QMD_SZ 0x100u /* round_up(0x40*4, 256) */
+
+#define ALIGN_UP(x, a) (((x) + (a) - 1) & ~((uint64_t)(a) - 1))
+#define RND_UP(x, a) ((((x) + (a) - 1) / (a)) * (a))
+
+/* Pack value v into QMD bit-range [lo..hi] (little-endian bit order). */
+static void qmd_set(uint8_t *q, int hi, int lo, uint64_t v)
+{
+    for (int bit = lo; bit <= hi; bit++)
+    {
+        int b = (int)((v >> (bit - lo)) & 1);
+        q[bit >> 3] = (uint8_t)((q[bit >> 3] & ~(1u << (bit & 7))) | (b << (bit & 7)));
+    }
+}
+
+typedef struct
+{
+    volatile uint32_t *p;
+    uint32_t n;
+} pb_t;
+static void mhdr(pb_t *pb, uint32_t subc, uint32_t mthd, uint32_t count)
+{
+    pb->p[pb->n++] = (2u << 28) | (count << 16) | (subc << 13) | (mthd >> 2);
+}
+static void mval(pb_t *pb, uint32_t v)
+{
+    pb->p[pb->n++] = v;
+}
+
+static uint32_t gr_info(nvrm_t *rm, uint32_t index)
+{
+    NV2080_CTRL_GR_INFO info;
+    memset(&info, 0, sizeof info);
+    info.index = index;
+    NV2080_CTRL_GR_GET_INFO_PARAMS p;
+    memset(&p, 0, sizeof p);
+    p.grInfoListSize = 1;
+    p.grInfoList = (NvP64)(uintptr_t)&info;
+    if (nvrm_control(rm, rm->subdevice, NV2080_CTRL_CMD_GR_GET_INFO, &p, sizeof p) != 0)
+        return 0;
+    return info.data;
+}
+
+int nvcompute_init(nvchan_t *ch, nvcompute_t *cc)
+{
+    memset(cc, 0, sizeof *cc);
+    cc->ch = ch;
+    cc->rm = ch->rm;
+    cc->gpcs = gr_info(cc->rm, NV2080_CTRL_GR_INFO_INDEX_LITTER_NUM_GPCS);
+    cc->tpc_per_gpc = gr_info(cc->rm, NV2080_CTRL_GR_INFO_INDEX_LITTER_NUM_TPC_PER_GPC);
+    cc->sm_per_tpc = gr_info(cc->rm, NV2080_CTRL_GR_INFO_INDEX_LITTER_NUM_SM_PER_TPC);
+    cc->warps_per_sm = gr_info(cc->rm, NV2080_CTRL_GR_INFO_INDEX_MAX_WARPS_PER_SM);
+    cc->sm_version = gr_info(cc->rm, NV2080_CTRL_GR_INFO_INDEX_SM_VERSION);
+    if (!cc->gpcs || !cc->tpc_per_gpc || !cc->sm_per_tpc || !cc->warps_per_sm)
+        return -1;
+
+    if (nvmem_alloc(cc->rm, 0x1000, 1, &cc->sem) != 0)
+        return -2;
+    if (nvmem_alloc(cc->rm, 0x10000, 1, &cc->pb) != 0)
+        return -3;
+    *(volatile uint32_t *)cc->sem.cpu = 0;
+    return 0;
+}
+
+static int ensure_lmem(nvcompute_t *cc, uint32_t slm)
+{
+    uint32_t per_tpc = (uint32_t)RND_UP(
+        (uint64_t)RND_UP(slm * 32u, 0x200) * cc->warps_per_sm * cc->sm_per_tpc, 0x8000);
+    uint64_t size = (uint64_t)per_tpc * cc->tpc_per_gpc * cc->gpcs;
+    if (size == 0)
+        size = 0x8000;
+    if (cc->lmem.gpu_va && cc->lmem.size >= size)
+    {
+        if (per_tpc > cc->lmem_per_tpc)
+            cc->lmem_per_tpc = per_tpc;
+        return 0;
+    }
+    if (cc->lmem.gpu_va)
+        nvmem_free(cc->rm, &cc->lmem);
+    if (nvmem_alloc(cc->rm, size, 0, &cc->lmem) != 0)
+        return -1;
+    cc->lmem_per_tpc = per_tpc ? per_tpc : 0x8000;
+    return 0;
+}
+
+int nvprog_load(nvcompute_t *cc, const uint8_t *cubin, size_t len, const char *kernel, nvprog_t *p)
+{
+    nvrm_t *rm = cc->rm;
+    nvelf_t e;
+    memset(p, 0, sizeof *p);
+    p->cc = cc;
+    if (nvelf_parse(cubin, len, kernel, &e) != 0)
+        return -1;
+
+    /* Upload program image. */
+    if (nvmem_alloc(rm, ALIGN_UP(e.image_size, 0x1000) + 0x1000, 1, &p->img) != 0)
+    {
+        nvelf_free(&e);
+        return -2;
+    }
+    memcpy((void *)p->img.cpu, e.image, e.image_size);
+    for (int i = 0; i < e.nrelocs; i++)
+    {
+        uint64_t v = (p->img.gpu_va + e.relocs[i].sym_off) >> e.relocs[i].shift;
+        uint8_t *dst = (uint8_t *)p->img.cpu + e.relocs[i].apply_off;
+        if (e.relocs[i].width == 8)
+            memcpy(dst, &v, 8);
+        else
+        {
+            uint32_t v32 = (uint32_t)v;
+            memcpy(dst, &v32, 4);
+        }
+    }
+
+    uint32_t slm = (uint32_t)RND_UP(e.lcmem, 32);
+    if (ensure_lmem(cc, slm) != 0)
+    {
+        nvmem_free(rm, &p->img);
+        nvelf_free(&e);
+        return -3;
+    }
+
+    uint32_t cbuf0_sz = e.cbufs[0].valid ? e.cbufs[0].size : e.cbuf0_param_base;
+    uint32_t max_args = 1024;
+    uint32_t kernargs = (uint32_t)RND_UP((uint64_t)e.cbuf0_param_base + max_args, 256);
+    if (nvmem_alloc(rm, ALIGN_UP(QMD_SZ + kernargs, 0x10000), 1, &p->qmd) != 0)
+    {
+        nvmem_free(rm, &p->img);
+        nvelf_free(&e);
+        return -4;
+    }
+    memset((void *)p->qmd.cpu, 0, QMD_SZ + kernargs);
+    p->qmd_sz = QMD_SZ;
+    p->param_base = e.cbuf0_param_base;
+    p->prog_size = e.prog_size;
+
+    uint8_t *q = (uint8_t *)p->qmd.cpu;
+    uint32_t *cb0 = (uint32_t *)((uint8_t *)p->qmd.cpu + QMD_SZ);
+    uint64_t cb0_gpu = p->qmd.gpu_va + QMD_SZ;
+
+    cb0[6] = (uint32_t)SHARED_MEM_WINDOW;
+    cb0[7] = (uint32_t)(SHARED_MEM_WINDOW >> 32);
+    cb0[8] = (uint32_t)LOCAL_MEM_WINDOW;
+    cb0[9] = (uint32_t)(LOCAL_MEM_WINDOW >> 32);
+    cb0[10] = 0xfffdc0;
+    cb0[11] = 0;
+
+    uint32_t smem_cfg = (e.shmem <= 32768 ? 32768 : (e.shmem <= 65536 ? 65536 : 102400)) / 4096 + 1;
+    qmd_set(q, QMD_QMD_MAJOR_VERSION, 3);
+    qmd_set(q, QMD_SM_GLOBAL_CACHING_ENABLE, 1);
+    qmd_set(q, QMD_SHARED_MEMORY_SIZE, e.shmem);
+    qmd_set(q, QMD_REGISTER_COUNT_V, e.regs);
+    qmd_set(q, QMD_SHADER_LOCAL_MEMORY_HIGH_SIZE, slm);
+    qmd_set(q, QMD_QMD_GROUP_ID, 0x3f);
+    qmd_set(q, QMD_INVALIDATE_TEXTURE_HEADER_CACHE, 1);
+    qmd_set(q, QMD_INVALIDATE_TEXTURE_SAMPLER_CACHE, 1);
+    qmd_set(q, QMD_INVALIDATE_TEXTURE_DATA_CACHE, 1);
+    qmd_set(q, QMD_INVALIDATE_SHADER_DATA_CACHE, 1);
+    qmd_set(q, QMD_API_VISIBLE_CALL_LIMIT, 1);
+    qmd_set(q, QMD_SAMPLER_INDEX, 1);
+    qmd_set(q, QMD_BARRIER_COUNT, 1);
+    qmd_set(q, QMD_CWD_MEMBAR_TYPE, 1);
+    qmd_set(q, QMD_CONSTANT_BUFFER_INVALIDATE(0), 1);
+    qmd_set(q, QMD_MIN_SM_CONFIG_SHARED_MEM_SIZE, smem_cfg);
+    qmd_set(q, QMD_TARGET_SM_CONFIG_SHARED_MEM_SIZE, smem_cfg);
+    qmd_set(q, QMD_MAX_SM_CONFIG_SHARED_MEM_SIZE, 0x1a);
+    qmd_set(q, QMD_PROGRAM_PREFETCH_SIZE, (e.prog_size >> 8) < 0x1ff ? (e.prog_size >> 8) : 0x1ff);
+    qmd_set(q, QMD_SASS_VERSION, ((cc->sm_version & 0xf00) >> 4) | (cc->sm_version & 0xf));
+
+    qmd_set(q, QMD_CONSTANT_BUFFER_SIZE_SHIFTED4(0), cbuf0_sz);
+    qmd_set(q, QMD_CONSTANT_BUFFER_VALID(0), 1);
+    qmd_set(q, QMD_CONSTANT_BUFFER_ADDR_LOWER(0), (uint32_t)cb0_gpu);
+    qmd_set(q, QMD_CONSTANT_BUFFER_ADDR_UPPER(0), (uint32_t)(cb0_gpu >> 32));
+    for (int i = 1; i < NVELF_MAX_CBUFS; i++)
+        if (e.cbufs[i].valid)
+        {
+            uint64_t a = p->img.gpu_va + e.cbufs[i].off;
+            qmd_set(q, QMD_CONSTANT_BUFFER_SIZE_SHIFTED4(i), e.cbufs[i].size);
+            qmd_set(q, QMD_CONSTANT_BUFFER_VALID(i), 1);
+            qmd_set(q, QMD_CONSTANT_BUFFER_ADDR_LOWER(i), (uint32_t)a);
+            qmd_set(q, QMD_CONSTANT_BUFFER_ADDR_UPPER(i), (uint32_t)(a >> 32));
+        }
+
+    uint64_t prog = p->img.gpu_va + e.prog_off;
+    qmd_set(q, QMD_PROGRAM_ADDRESS_LOWER, (uint32_t)prog);
+    qmd_set(q, QMD_PROGRAM_ADDRESS_UPPER, (uint32_t)(prog >> 32));
+    qmd_set(q, QMD_PROGRAM_PREFETCH_ADDR_LOWER_SHIFTED, (uint32_t)(prog >> 8));
+    qmd_set(q, QMD_PROGRAM_PREFETCH_ADDR_UPPER_SHIFTED, (uint32_t)(prog >> 8 >> 32));
+
+    nvelf_free(&e);
+    return 0;
+}
+
+int nvprog_launch(nvprog_t *p, uint32_t gx, uint32_t gy, uint32_t gz, uint32_t bx, uint32_t by,
+                  uint32_t bz, const void *params, uint32_t params_sz)
+{
+    nvcompute_t *cc = p->cc;
+    uint8_t *q = (uint8_t *)p->qmd.cpu;
+
+    qmd_set(q, QMD_CTA_RASTER_WIDTH, gx);
+    qmd_set(q, QMD_CTA_RASTER_HEIGHT, gy);
+    qmd_set(q, QMD_CTA_RASTER_DEPTH, gz);
+    qmd_set(q, QMD_CTA_THREAD_DIMENSION0, bx);
+    qmd_set(q, QMD_CTA_THREAD_DIMENSION1, by);
+    qmd_set(q, QMD_CTA_THREAD_DIMENSION2, bz);
+
+    /* Driver constant bank 0 provides blockDim/gridDim to nvcc-compiled kernels:
+     * c[0x0][0x0..0x8]=blockDim.{x,y,z}, c[0x0][0xc..0x14]=gridDim.{x,y,z}. */
+    uint32_t *cb0 = (uint32_t *)((uint8_t *)p->qmd.cpu + p->qmd_sz);
+    cb0[0] = bx;
+    cb0[1] = by;
+    cb0[2] = bz;
+    cb0[3] = gx;
+    cb0[4] = gy;
+    cb0[5] = gz;
+
+    if (params && params_sz)
+        memcpy((uint8_t *)p->qmd.cpu + p->qmd_sz + p->param_base, params, params_sz);
+
+    pb_t pb = {(volatile uint32_t *)cc->pb.cpu, 0};
+    if (!cc->obj_set)
+    {
+        mhdr(&pb, 1, NVC6C0_SET_OBJECT, 1);
+        mval(&pb, ADA_COMPUTE_A);
+        /* Program the HW shader local/shared memory address windows (required
+         * before any shared-memory kernel, else SKEDCHECK17_MEMORY_WINDOW_OVERLAP). */
+        mhdr(&pb, 1, NVC6C0_SET_SHADER_LOCAL_MEMORY_WINDOW_A, 2);
+        mval(&pb, (uint32_t)(LOCAL_MEM_WINDOW >> 32));
+        mval(&pb, (uint32_t)LOCAL_MEM_WINDOW);
+        mhdr(&pb, 1, NVC6C0_SET_SHADER_SHARED_MEMORY_WINDOW_A, 2);
+        mval(&pb, (uint32_t)(SHARED_MEM_WINDOW >> 32));
+        mval(&pb, (uint32_t)SHARED_MEM_WINDOW);
+        cc->obj_set = 1;
+    }
+    mhdr(&pb, 1, NVC6C0_SET_SHADER_LOCAL_MEMORY_A, 2);
+    mval(&pb, (uint32_t)(cc->lmem.gpu_va >> 32));
+    mval(&pb, (uint32_t)cc->lmem.gpu_va);
+    mhdr(&pb, 1, NVC6C0_SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A, 3);
+    mval(&pb, (uint32_t)((uint64_t)cc->lmem_per_tpc >> 32));
+    mval(&pb, cc->lmem_per_tpc);
+    mval(&pb, 0xff);
+    mhdr(&pb, 1, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI, 1);
+    mval(&pb, (1u << 0) | (1u << 4) | (1u << 12));
+    mhdr(&pb, 1, NVC6C0_SEND_PCAS_A, 1);
+    mval(&pb, (uint32_t)(p->qmd.gpu_va >> 8));
+    mhdr(&pb, 1, NVC6C0_SEND_SIGNALING_PCAS2_B, 1);
+    mval(&pb, NVC6C0_SEND_SIGNALING_PCAS2_B_PCAS_ACTION_PREFETCH_SCHEDULE);
+
+    uint32_t want = ++cc->sem_val;
+    uint64_t sva = cc->sem.gpu_va;
+    mhdr(&pb, 0, NVC56F_SEMAPHOREA, 4);
+    mval(&pb, (uint32_t)(sva >> 32));
+    mval(&pb, (uint32_t)(sva & 0xFFFFFFFCu));
+    mval(&pb, want);
+    mval(&pb, NVC56F_SEMAPHORED_OPERATION_RELEASE | (NVC56F_SEMAPHORED_RELEASE_SIZE_4BYTE << 24));
+
+    nvchan_submit(cc->ch, cc->pb.gpu_va, pb.n);
+
+    volatile uint32_t *semp = (volatile uint32_t *)cc->sem.cpu;
+    struct timespec t0, now;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    while (*semp < want)
+    {
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if ((now.tv_sec - t0.tv_sec) + (now.tv_nsec - t0.tv_nsec) / 1e9 > 10.0)
+            return -5;
+    }
+    return 0;
+}
+
+void nvprog_free(nvprog_t *p)
+{
+    if (p->img.gpu_va)
+        nvmem_free(p->cc->rm, &p->img);
+    if (p->qmd.gpu_va)
+        nvmem_free(p->cc->rm, &p->qmd);
+    memset(p, 0, sizeof *p);
+}
+
+int nvcompute_run(nvcompute_t *cc, const uint8_t *cubin, size_t len, const char *kernel,
+                  uint32_t gx, uint32_t gy, uint32_t gz, uint32_t bx, uint32_t by, uint32_t bz,
+                  const uint64_t *arg_addrs, int nargs)
+{
+    nvprog_t p;
+    int r = nvprog_load(cc, cubin, len, kernel, &p);
+    if (r)
+        return r;
+    r = nvprog_launch(&p, gx, gy, gz, bx, by, bz, arg_addrs, (uint32_t)nargs * 8u);
+    nvprog_free(&p);
+    return r;
+}
+
+void nvcompute_free(nvcompute_t *cc)
+{
+    if (cc->lmem.gpu_va)
+        nvmem_free(cc->rm, &cc->lmem);
+    if (cc->sem.gpu_va)
+        nvmem_free(cc->rm, &cc->sem);
+    if (cc->pb.gpu_va)
+        nvmem_free(cc->rm, &cc->pb);
+    memset(cc, 0, sizeof *cc);
+}

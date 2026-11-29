@@ -1,0 +1,54 @@
+/* Compute kernel launch over a GPFIFO channel (Ada / sm_89 / ADA_COMPUTE_A /
+ * QMD v03). A cubin is loaded once into a reusable `nvprog`; each launch just
+ * patches grid/block + kernel params and dispatches via SEND_PCAS. */
+#ifndef GPUOS_NVCOMPUTE_H
+#define GPUOS_NVCOMPUTE_H
+
+#include "nvchan.h"
+#include "nvelf.h"
+#include "nvmem.h"
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct
+{
+    nvchan_t *ch;
+    nvrm_t *rm;
+    uint32_t gpcs, tpc_per_gpc, sm_per_tpc, warps_per_sm, sm_version;
+    nvbuf_t lmem; /* shader local-memory backing (grows as needed) */
+    uint32_t lmem_per_tpc;
+    nvbuf_t sem; /* completion semaphore (CPU-mapped) */
+    uint32_t sem_val;
+    nvbuf_t pb;  /* reusable pushbuffer (CPU-mapped) */
+    int obj_set; /* SET_OBJECT issued once on the channel */
+} nvcompute_t;
+
+/* A loaded, launch-ready kernel. */
+typedef struct
+{
+    nvcompute_t *cc;
+    nvbuf_t img;         /* program image in VRAM */
+    nvbuf_t qmd;         /* QMD + inline constant bank 0 (CPU-mapped) */
+    uint32_t qmd_sz;     /* offset of cbank0 within qmd buffer */
+    uint32_t param_base; /* offset of kernel params within cbank0 */
+    uint32_t prog_size;
+} nvprog_t;
+
+int nvcompute_init(nvchan_t *ch, nvcompute_t *cc);
+void nvcompute_free(nvcompute_t *cc);
+
+/* Load a kernel from a cubin. 0 on success. */
+int nvprog_load(nvcompute_t *cc, const uint8_t *cubin, size_t len, const char *kernel, nvprog_t *p);
+void nvprog_free(nvprog_t *p);
+
+/* Launch with grid/block dims; `params`/`params_sz` is the raw CUDA param blob
+ * (packed as the kernel expects, placed at its param base). Blocks until done. */
+int nvprog_launch(nvprog_t *p, uint32_t gx, uint32_t gy, uint32_t gz, uint32_t bx, uint32_t by,
+                  uint32_t bz, const void *params, uint32_t params_sz);
+
+/* Convenience: load + launch (pointer-only args) + free, for one-off kernels. */
+int nvcompute_run(nvcompute_t *cc, const uint8_t *cubin, size_t len, const char *kernel,
+                  uint32_t gx, uint32_t gy, uint32_t gz, uint32_t bx, uint32_t by, uint32_t bz,
+                  const uint64_t *arg_addrs, int nargs);
+
+#endif /* GPUOS_NVCOMPUTE_H */

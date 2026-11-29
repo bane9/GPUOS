@@ -16,6 +16,46 @@ extern int nv_printf(unsigned int level, const char *fmt, ...);
 extern void *os_pci_init_handle(unsigned int domain, unsigned char bus, unsigned char slot,
                                 unsigned char func, unsigned short *vendor, unsigned short *device);
 
+/* --- SMP (multicore) self-test ------------------------------------------- */
+#include "../driver/include/gpuos_smp.h"
+
+#define SMP_TEST_N 4000000u
+
+static void smp_fill_body(void *ctx, unsigned long s, unsigned long e)
+{
+    unsigned int *a = (unsigned int *)ctx;
+    for (unsigned long i = s; i < e; i++)
+        a[i] = (unsigned int)(i * 2654435761u); /* cheap per-index value */
+}
+
+static void gpuos_smp_selftest(void)
+{
+    extern void *gpuos_alloc(unsigned long);
+    extern void gpuos_free(void *);
+    unsigned n = gpuos_smp_init();
+    nv_printf(0, "\n[gpuos] SMP: %u logical CPU(s) via MP Services\n", n);
+
+    unsigned int *a = (unsigned int *)gpuos_alloc((unsigned long)SMP_TEST_N * 4);
+    if (!a)
+    {
+        nv_printf(0, "[gpuos] SMP: alloc failed\n");
+        return;
+    }
+    for (unsigned long i = 0; i < SMP_TEST_N; i++)
+        a[i] = 0;
+
+    gpuos_parallel_for(SMP_TEST_N, smp_fill_body, a);
+
+    /* Verify every index was processed exactly once across all cores. */
+    unsigned long bad = 0;
+    for (unsigned long i = 0; i < SMP_TEST_N; i++)
+        if (a[i] != (unsigned int)(i * 2654435761u))
+            bad++;
+    nv_printf(0, "[gpuos] SMP parallel_for over %u elems: %s (%lu mismatches)\n", SMP_TEST_N,
+              bad == 0 ? "OK" : "FAILED", bad);
+    gpuos_free(a);
+}
+
 /* Scan PCI (via our os_pci_* layer) and report what's there, flagging any
  * NVIDIA GPU. This drives real hardware through the ported driver primitives. */
 static void gpuos_pci_scan(void)
@@ -88,6 +128,9 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
 
     /* Exercise the driver's own printf (format engine + console path). */
     nv_printf(0, "\n[gpuos] driver nv_printf works: int=%d hex=0x%x str=%s\n", 42, 0xABCD, "ok");
+
+    /* Multicore self-test (MP Services). */
+    gpuos_smp_selftest();
 
     /* Drive real PCI hardware through the ported os_pci_* primitives. */
     gpuos_pci_scan();
