@@ -4,6 +4,7 @@
 #include "nv_sdk.h"
 #include "qmd_v03.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -77,6 +78,10 @@ int nvcompute_init(nvchan_t *ch, nvcompute_t *cc)
     cc->qmd_slots = 1024;
     if (nvmem_alloc(cc->rm, (uint64_t)cc->qmd_slot_sz * cc->qmd_slots, 1, &cc->qmd_ring) != 0)
         return -4;
+    cc->qmd_shadow = (uint8_t *)malloc((uint64_t)cc->qmd_slot_sz * cc->qmd_slots);
+    if (!cc->qmd_shadow)
+        return -5;
+    memset(cc->qmd_shadow, 0, (uint64_t)cc->qmd_slot_sz * cc->qmd_slots);
     return 0;
 }
 
@@ -205,6 +210,10 @@ int nvprog_load(nvcompute_t *cc, const uint8_t *cubin, size_t len, const char *k
     qmd_set(q, QMD_PROGRAM_PREFETCH_ADDR_LOWER_SHIFTED, (uint32_t)(prog >> 8));
     qmd_set(q, QMD_PROGRAM_PREFETCH_ADDR_UPPER_SHIFTED, (uint32_t)(prog >> 8 >> 32));
 
+    /* Mirror the finished template into DRAM once, so per-launch fill reads cached
+     * memory instead of doing 132 slow VRAM reads per token (the fill bottleneck). */
+    memcpy(p->qmd_tmpl, (void *)p->qmd.cpu, p->qmd_sz + p->param_base);
+
     nvelf_free(&e);
     return 0;
 }
@@ -217,12 +226,13 @@ static uint64_t fill_qmd_slot(nvcompute_t *cc, nvprog_t *p, uint32_t gx, uint32_
                               uint32_t params_sz, uint8_t **out_base)
 {
     uint32_t slot = cc->next_slot++;
-    uint8_t *base = (uint8_t *)cc->qmd_ring.cpu + (uint64_t)slot * cc->qmd_slot_sz;
+    uint8_t *base = cc->qmd_shadow + (uint64_t)slot * cc->qmd_slot_sz; /* build in DRAM */
     uint64_t gpu = cc->qmd_ring.gpu_va + (uint64_t)slot * cc->qmd_slot_sz;
     *out_base = base;
 
-    /* QMD + the cbank0 driver region (windows etc.); args land past param_base. */
-    memcpy(base, p->qmd.cpu, p->qmd_sz + p->param_base);
+    /* QMD + the cbank0 driver region (windows etc.); args land past param_base.
+     * Source is the DRAM mirror (p->qmd_tmpl), not UC/WC VRAM -> fast cached copy. */
+    memcpy(base, p->qmd_tmpl, p->qmd_sz + p->param_base);
     qmd_set(base, QMD_CTA_RASTER_WIDTH, gx);
     qmd_set(base, QMD_CTA_RASTER_HEIGHT, gy);
     qmd_set(base, QMD_CTA_RASTER_DEPTH, gz);
@@ -321,6 +331,10 @@ static int flush_pb(nvcompute_t *cc)
     qmd_set(last, QMD_RELEASE0_PAYLOAD64B, 1);
     qmd_set(last, QMD_RELEASE0_ENABLE, 1);
 
+    /* Bulk-copy the DRAM-built QMD chain into the VRAM ring, then drain the WC
+     * write buffers so the GPU sees it before we submit. */
+    memcpy((void *)cc->qmd_ring.cpu, cc->qmd_shadow, (uint64_t)cc->next_slot * cc->qmd_slot_sz);
+    __sync_synchronize();
     nvchan_submit(cc->ch, cc->pb.gpu_va, cc->pb_n);
     int r = wait_sem(cc, want);
     cc->pb_n = 0;

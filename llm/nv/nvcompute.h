@@ -31,6 +31,7 @@ typedef struct
     nvbuf_t qmd_ring;     /* ring of QMD slots (one per in-flight launch) */
     uint32_t qmd_slot_sz; /* bytes per slot */
     uint32_t qmd_slots;   /* number of slots */
+    uint8_t *qmd_shadow;  /* cached DRAM staging for QMD ring */
     uint32_t next_slot;   /* next free slot in the current batch */
 } nvcompute_t;
 
@@ -43,6 +44,8 @@ typedef struct
     uint32_t qmd_sz;     /* offset of cbank0 within qmd buffer */
     uint32_t param_base; /* offset of kernel params within cbank0 */
     uint32_t prog_size;
+    uint8_t qmd_tmpl[0x400]; /* DRAM copy of the template (qmd_sz+param_base bytes);
+                              * fill_qmd_slot copies from here, not from UC/WC VRAM */
 } nvprog_t;
 
 int nvcompute_init(nvchan_t *ch, nvcompute_t *cc);

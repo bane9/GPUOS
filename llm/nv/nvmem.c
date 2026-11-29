@@ -108,6 +108,10 @@ void nvmem_drop_cpu(nvbuf_t *b)
 {
     if (b->cpu)
     {
+        /* The CPU mapping may be Write-Combining (GPUOS maps the FB BAR WC); drain
+         * the WC write buffers so the just-uploaded data is in VRAM before the GPU
+         * reads it. A no-op for cached/UC mappings. */
+        __sync_synchronize();
         nvhal_munmap(b->cpu, b->size);
         b->cpu = 0;
     }

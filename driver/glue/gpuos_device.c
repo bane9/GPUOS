@@ -17,6 +17,8 @@ extern NvBool rm_init_private_state(nvidia_stack_t *, nv_state_t *);
 extern NvBool rm_init_adapter(nvidia_stack_t *, nv_state_t *);
 extern int nv_printf(unsigned int level, const char *fmt, ...);
 extern int gpuos_map_mmio_uc(NvU64 phys, NvU64 size);
+extern int gpuos_map_mmio_wc(NvU64 phys, NvU64 size);
+extern void gpuos_pat_init_wc(void);
 
 /* --- ECAM / MMCONFIG access for extended PCIe config space (offset >= 0x100) -
  * Legacy 0xCF8/0xCFC only reaches the first 256 bytes, so the Resizable BAR
@@ -206,13 +208,16 @@ int gpuos_gpu_init_adapter(nvidia_stack_t *sp, unsigned char bus, unsigned char 
     nv->fb = &nv->bars[NV_GPU_BAR_INDEX_FB];
     os_pci_write_word(h, 0x04, (NvU16)(cmd | 0x6));
 
-    /* OVMF only identity-maps low memory, so the high 64-bit BARs (FB aperture
-     * at ~56 TiB, IMEM) are unmapped — add UC identity mappings so the CPU can
-     * reach VRAM through BAR1. */
+    /* OVMF only identity-maps low memory, so the high 64-bit BARs (FB aperture at
+     * ~56 TiB, IMEM) are unmapped — add identity mappings so the CPU can reach
+     * VRAM. FB (BAR1) is mapped Write-Combining: it carries the QMD ring, push
+     * buffers and weight uploads, and WC coalesces those CPU->VRAM writes (UC
+     * makes every dword a separate slow PCIe transaction — ~10x on decode). IMEM
+     * (BAR2, RM instance memory) stays UC for strict ordering. */
     {
-        extern int gpuos_map_mmio_uc(NvU64 phys, NvU64 size);
+        gpuos_pat_init_wc();
         if (nv->bars[NV_GPU_BAR_INDEX_FB].cpu_address)
-            gpuos_map_mmio_uc(nv->bars[NV_GPU_BAR_INDEX_FB].cpu_address,
+            gpuos_map_mmio_wc(nv->bars[NV_GPU_BAR_INDEX_FB].cpu_address,
                               nv->bars[NV_GPU_BAR_INDEX_FB].size);
         if (nv->bars[NV_GPU_BAR_INDEX_IMEM].cpu_address)
             gpuos_map_mmio_uc(nv->bars[NV_GPU_BAR_INDEX_IMEM].cpu_address,

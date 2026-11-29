@@ -10,6 +10,8 @@ gpuos_gsp_ga10x_start
 gpuos_in_isr
 gpuos_irq_register
 gpuos_map_mmio_uc
+gpuos_map_mmio_wc
+gpuos_pat_init_wc
 gpuos_phys_to_virt
 gpuos_run_llm
 gpuos_stall_us

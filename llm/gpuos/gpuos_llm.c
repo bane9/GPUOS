@@ -18,7 +18,7 @@ extern int gpuos_read_file(const char *name, void **buf, unsigned long long *siz
 #define GGUF_NAME "Llama-3.2-1B-Instruct-F16.gguf"
 #define CUBIN_NAME "llama.cubin"
 #define PROMPT "What is the capital of France?"
-#define MAX_NEW 128
+#define MAX_NEW 64
 
 static void *amalloc(unsigned long n)
 {
@@ -153,8 +153,8 @@ int gpuos_run_llm(void)
         clock_gettime(CLOCK_MONOTONIC, &t1);
         sec = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
         gpuos_console_puts("\n--- done ---\n");
-        nv_printf(0, "[gpuos] llm: %d prompt + %d generated tokens in %d ms (%d tok/s)\n", n, gen,
-                  (int)(sec * 1000.0), sec > 0 ? (int)((n + gen) / sec) : 0);
+        nv_printf(0, "[gpuos] llm: generated %d tokens in %d ms = %d tok/s (gen only); prompt=%d\n",
+                  gen, (int)(sec * 1000.0), (sec > 0 && gen) ? (int)(gen / sec) : 0, n);
     }
     return 0;
 }
