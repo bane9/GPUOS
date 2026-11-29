@@ -43,7 +43,13 @@ int gpuos_driver_bringup(void)
     nv_printf(0, "[gpuos] bringup: rm_init_rm() returned %d\n", (int)ok);
 
     if (ok)
+    {
+        extern int gpuos_gpu_init_adapter(nvidia_stack_t *, unsigned char, unsigned char,
+                                          unsigned char);
+        nv_printf(0, "[gpuos] bringup: --- GPU adapter init (00:02.0) ---\n");
+        gpuos_gpu_init_adapter(sp, 0, 2, 0);
         rm_shutdown_rm(sp);
+    }
 
     gpuos_free(sp);
     return ok ? 0 : -1;

@@ -92,6 +92,13 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     /* Drive real PCI hardware through the ported os_pci_* primitives. */
     gpuos_pci_scan();
 
+    /* If a GPU was passed through, read its chip-ID register over MMIO. */
+    {
+        extern int gpuos_gpu_mmio_probe(unsigned char, unsigned char, unsigned char);
+        nv_printf(0, "\n[gpuos] --- GPU MMIO probe ---\n");
+        gpuos_gpu_mmio_probe(0, 2, 0); /* QEMU passthrough slot 00:02.0 */
+    }
+
     /* Dry-run the RM's global init through our os_* layer (no GPU needed). */
     Print(L"\n[main] --- RM global init dry-run ---\n");
     {

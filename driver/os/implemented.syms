@@ -69,3 +69,5 @@ os_bug_check
 os_get_random_bytes
 os_snprintf
 os_registry_init
+nv_get_firmware
+nv_put_firmware

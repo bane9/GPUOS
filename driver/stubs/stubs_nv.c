@@ -296,12 +296,6 @@ nv_file_private_t *nv_get_file_private(NvS32, void **)
     STUB_TRACE("nv_get_file_private");
     return (nv_file_private_t *)0;
 }
-const void *nv_get_firmware(nv_state_t *, nv_firmware_type_t, nv_firmware_chip_family_t,
-                            const void **, NvU32 *)
-{
-    STUB_TRACE("nv_get_firmware");
-    return (const void *)0;
-}
 NV_STATUS nv_get_max_freq(nv_state_t *, TEGRASOC_WHICH_CLK, NvU32 *)
 {
     STUB_TRACE("nv_get_max_freq");
@@ -461,10 +455,6 @@ void nv_post_event(nv_event_t *, NvHandle, NvU32, NvU32, NvU16, NvBool)
 void nv_put_file_private(void *)
 {
     STUB_TRACE("nv_put_file_private");
-}
-void nv_put_firmware(const void *)
-{
-    STUB_TRACE("nv_put_firmware");
 }
 NV_STATUS nv_register_peer_io_mem(nv_state_t *, NvU64 *, NvU64, void **)
 {

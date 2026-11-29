@@ -77,7 +77,7 @@ $(BUILDDIR)/BOOTX64.EFI: $(BUILDDIR)/$(NAME).so
 
 # Build a FAT32 EFI System Partition image with the app at the default boot path
 $(BUILDDIR)/$(NAME).img: $(BUILDDIR)/BOOTX64.EFI
-	dd if=/dev/zero of=$@ bs=1M count=48 status=none
+	dd if=/dev/zero of=$@ bs=1M count=160 status=none
 	mkfs.vfat -F 32 $@ >/dev/null
 	mmd   -i $@ ::/EFI
 	mmd   -i $@ ::/EFI/BOOT
