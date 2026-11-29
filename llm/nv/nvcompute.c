@@ -284,6 +284,11 @@ static void chain_qmd(uint8_t *prev, uint64_t next_gpu)
     qmd_set(prev, QMD_DEPENDENT_QMD0_ENABLE, 1);
 }
 
+/* GPUOS runs the RM with polled interrupts: service them while waiting so the
+ * job-completion interrupt gets handled. Weak + NULL-checked so the host build
+ * (no GPUOS runtime) links and skips it. */
+__attribute__((weak)) void gpuos_poll_isr(void);
+
 static int wait_sem(nvcompute_t *cc, uint32_t want)
 {
     volatile uint32_t *semp = (volatile uint32_t *)cc->sem.cpu;
@@ -291,6 +296,8 @@ static int wait_sem(nvcompute_t *cc, uint32_t want)
     clock_gettime(CLOCK_MONOTONIC, &t0);
     while (*semp < want)
     {
+        if (gpuos_poll_isr)
+            gpuos_poll_isr();
         clock_gettime(CLOCK_MONOTONIC, &now);
         if ((now.tv_sec - t0.tv_sec) + (now.tv_nsec - t0.tv_nsec) / 1e9 > 10.0)
             return -5;

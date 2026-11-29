@@ -46,8 +46,25 @@ int gpuos_driver_bringup(void)
     {
         extern int gpuos_gpu_init_adapter(nvidia_stack_t *, unsigned char, unsigned char,
                                           unsigned char);
-        nv_printf(0, "[gpuos] bringup: --- GPU adapter init (00:02.0) ---\n");
-        gpuos_gpu_init_adapter(sp, 0, 2, 0);
+        extern void *os_pci_init_handle(NvU32, NvU8, NvU8, NvU8, NvU16 *, NvU16 *);
+        unsigned char gb = 0, gs = 2, gf = 0;
+        int found = 0;
+        for (int b = 0; b <= 4 && !found; b++)
+            for (int s = 0; s < 32 && !found; s++)
+            {
+                NvU16 ven = 0, dev = 0;
+                void *hh = os_pci_init_handle(0, (NvU8)b, (NvU8)s, 0, &ven, &dev);
+                if (hh && ven == 0x10de)
+                {
+                    gb = (unsigned char)b;
+                    gs = (unsigned char)s;
+                    gf = 0;
+                    found = 1;
+                }
+            }
+        nv_printf(0, "[gpuos] bringup: --- GPU adapter init at %02x:%02x.%x (found=%d) ---\n", gb,
+                  gs, gf, found);
+        gpuos_gpu_init_adapter(sp, gb, gs, gf);
         /* Leave the GPU initialized and the RM up — an OS keeps the device
          * ready for work (CUDA next). We deliberately do NOT rm_shutdown_rm()
          * here: proper teardown needs rm_disable_adapter/rm_shutdown_adapter

@@ -10,6 +10,7 @@ typedef struct
     uint64_t size;
     void *cpu;          /* CPU VA if cpu_access, else NULL */
     uint64_t gpu_va;    /* GPU VA if mapped, else 0 */
+    uint64_t vram_phys; /* FB-relative physical offset RM assigned (for PRAMIN) */
     nvhal_dev *map_dev; /* dedicated device fd backing the CPU mapping */
 } nvbuf_t;
 

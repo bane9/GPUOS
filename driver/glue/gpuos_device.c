@@ -16,6 +16,103 @@
 extern NvBool rm_init_private_state(nvidia_stack_t *, nv_state_t *);
 extern NvBool rm_init_adapter(nvidia_stack_t *, nv_state_t *);
 extern int nv_printf(unsigned int level, const char *fmt, ...);
+extern int gpuos_map_mmio_uc(NvU64 phys, NvU64 size);
+
+/* --- ECAM / MMCONFIG access for extended PCIe config space (offset >= 0x100) -
+ * Legacy 0xCF8/0xCFC only reaches the first 256 bytes, so the Resizable BAR
+ * capability (ext cap 0x15) is unreachable that way. The MMCONFIG window base
+ * comes from the q35 host bridge PCIEXBAR (dev 0:0.0, cfg 0x60). */
+static NvU64 g_mmcfg;
+
+static void ecam_init(void)
+{
+    NvU16 v = 0, d = 0;
+    NvU32 lo = 0, hi = 0;
+    void *hb = os_pci_init_handle(0, 0, 0, 0, &v, &d);
+    if (!hb)
+        return;
+    os_pci_read_dword(hb, 0x60, &lo); /* PCIEXBAR lo */
+    os_pci_read_dword(hb, 0x64, &hi); /* PCIEXBAR hi */
+    if (!(lo & 0x1))                  /* PCIEXBAREN */
+    {
+        nv_printf(0, "[gpuos] ecam: PCIEXBAR disabled (0x%x)\n", lo);
+        return;
+    }
+    g_mmcfg = (((NvU64)hi << 32) | (lo & 0xF0000000u)); /* 256MB-aligned base */
+    gpuos_map_mmio_uc(g_mmcfg, 0x10000000);             /* map 256MB UC */
+    nv_printf(0, "[gpuos] ecam: MMCONFIG base=0x%llx (PCIEXBAR lo=0x%x)\n",
+              (unsigned long long)g_mmcfg, lo);
+}
+
+static volatile NvU32 *ecam(NvU8 bus, NvU8 dev, NvU8 fn, NvU32 reg)
+{
+    return (volatile NvU32 *)(NvUPtr)(g_mmcfg + ((NvU64)bus << 20) + ((NvU64)dev << 15) +
+                                      ((NvU64)fn << 12) + (reg & 0xFFF));
+}
+
+/* Faithful nv_resize_pcie_bars() (kernel-open/nvidia/nv-pci.c): with memory
+ * decode disabled, RELEASE (clear) BAR1 + BAR3 address registers, write the
+ * REBAR size for BAR1, then REASSIGN (rewrite) the BAR addresses, and re-enable
+ * decode. The release/reassign *around* the REBAR write is the part the kernel
+ * PCI core does that our old commit-only path skipped; it re-latches the GPU's
+ * internal BAR1 aperture decoder. */
+static void ecam_resize_bars_dance(NvU8 bus, NvU8 dev, NvU8 fn, NvU32 size_log2)
+{
+    void *lh;
+    NvU16 v = 0, dd = 0, cmd = 0;
+    NvU32 b1lo = 0, b1hi = 0, b3lo = 0, b3hi = 0, off = 0x100, guard = 0;
+    if (!g_mmcfg)
+        return;
+    lh = os_pci_init_handle(0, bus, dev, fn, &v, &dd);
+
+    /* 1. disable memory decode (required before resizing) */
+    os_pci_read_word(lh, 0x04, &cmd);
+    os_pci_write_word(lh, 0x04, (NvU16)(cmd & ~0x2));
+
+    /* 2. save BAR1 (0x14/0x18, 64-bit) + BAR3 (0x1C/0x20, 64-bit) */
+    os_pci_read_dword(lh, 0x14, &b1lo);
+    os_pci_read_dword(lh, 0x18, &b1hi);
+    os_pci_read_dword(lh, 0x1C, &b3lo);
+    os_pci_read_dword(lh, 0x20, &b3hi);
+
+    /* 3. RELEASE: clear BAR1 + BAR3 address registers (pci_release_resource) */
+    os_pci_write_dword(lh, 0x14, 0);
+    os_pci_write_dword(lh, 0x18, 0);
+    os_pci_write_dword(lh, 0x1C, 0);
+    os_pci_write_dword(lh, 0x20, 0);
+
+    /* 4. resize BAR1 via the REBAR control BAR_SIZE field (pci_resize_resource) */
+    while (off && off < 0x1000 && guard++ < 64)
+    {
+        NvU32 hdr = ecam(bus, dev, fn, off)[0];
+        if ((hdr & 0xffff) == 0x0015)
+        {
+            for (int i = 0; i < 6; i++)
+            {
+                volatile NvU32 *ctlp = ecam(bus, dev, fn, off + 8 + i * 8);
+                NvU32 ctl = ctlp[0];
+                if ((ctl & 0x7) == 1 /* BAR1 */)
+                {
+                    NvU32 nc = (ctl & ~0x00003F00u) | ((size_log2 - 20) << 8);
+                    ctlp[0] = nc;
+                    __asm__ __volatile__("mfence" ::: "memory");
+                    break;
+                }
+            }
+            break;
+        }
+        off = hdr >> 20;
+    }
+
+    /* 5. REASSIGN: rewrite the BAR addresses (pci_assign_unassigned_bus_resources) */
+    os_pci_write_dword(lh, 0x14, b1lo);
+    os_pci_write_dword(lh, 0x18, b1hi);
+    os_pci_write_dword(lh, 0x1C, b3lo);
+    os_pci_write_dword(lh, 0x20, b3hi);
+
+    /* 6. re-enable memory decode */
+    os_pci_write_word(lh, 0x04, cmd);
+}
 
 /* Read a BAR at PCI config offset cfgoff: return base address + size. Caller
  * must have memory-decode disabled (we write the all-ones size probe). */
@@ -66,6 +163,13 @@ int gpuos_gpu_init_adapter(nvidia_stack_t *sp, unsigned char bus, unsigned char 
         return -1;
     }
 
+    /* Resizable BAR state via ECAM (the 16GB FB BAR decode is gated here). */
+    /* nv_resize_pcie_bars(): with mem-decode off, release BAR1+BAR3, resize BAR1
+     * to 16GB (2^34), reassign. Needed on firmware that leaves BAR1 at its small
+     * default; a no-op where it is already 16GB (e.g. vfio/BIOS ReBAR). */
+    ecam_init();
+    ecam_resize_bars_dance(bus, slot, func, 34);
+
     nv = gpuos_alloc(sizeof(*nv));
     if (!nv)
     {
@@ -102,6 +206,19 @@ int gpuos_gpu_init_adapter(nvidia_stack_t *sp, unsigned char bus, unsigned char 
     nv->fb = &nv->bars[NV_GPU_BAR_INDEX_FB];
     os_pci_write_word(h, 0x04, (NvU16)(cmd | 0x6));
 
+    /* OVMF only identity-maps low memory, so the high 64-bit BARs (FB aperture
+     * at ~56 TiB, IMEM) are unmapped — add UC identity mappings so the CPU can
+     * reach VRAM through BAR1. */
+    {
+        extern int gpuos_map_mmio_uc(NvU64 phys, NvU64 size);
+        if (nv->bars[NV_GPU_BAR_INDEX_FB].cpu_address)
+            gpuos_map_mmio_uc(nv->bars[NV_GPU_BAR_INDEX_FB].cpu_address,
+                              nv->bars[NV_GPU_BAR_INDEX_FB].size);
+        if (nv->bars[NV_GPU_BAR_INDEX_IMEM].cpu_address)
+            gpuos_map_mmio_uc(nv->bars[NV_GPU_BAR_INDEX_IMEM].cpu_address,
+                              nv->bars[NV_GPU_BAR_INDEX_IMEM].size);
+    }
+
     /* Saved config space (NVRM_PCICFG_NUM_DWORDS dwords). */
     for (i = 0; i < NVRM_PCICFG_NUM_DWORDS; i++)
         os_pci_read_dword(h, i * 4, &nv->pci_cfg_space[i]);
@@ -124,6 +241,14 @@ int gpuos_gpu_init_adapter(nvidia_stack_t *sp, unsigned char bus, unsigned char 
               (unsigned long long)nv->bars[NV_GPU_BAR_INDEX_IMEM].cpu_address,
               (unsigned long long)(nv->bars[NV_GPU_BAR_INDEX_IMEM].size >> 20));
 
+    /* From here the RM takes over the GPU (incl. BAR1). Stop all UEFI ConOut /
+     * VGA output: the GOP framebuffer is in BAR1 and writes to it would fault. */
+    {
+        extern int gpuos_conout_off;
+        nv_printf(0, "[gpuos] console: ConOut/VGA OFF from here (serial + RAM log only)\n");
+        gpuos_conout_off = 1;
+    }
+
     if (!rm_init_private_state(sp, nv))
     {
         nv_printf(0, "[gpuos] rm_init_private_state() FAILED\n");
@@ -140,6 +265,15 @@ int gpuos_gpu_init_adapter(nvidia_stack_t *sp, unsigned char bus, unsigned char 
         gpuos_gpu_poll_register(sp, nv);
     }
 
+    /* Faithfully mirror nv_start_device() (kernel-open/nvidia/nv.c): take a
+     * COARSE dynamic-power ref so the GPU is held fully powered through adapter
+     * init, exactly as the real driver does before rm_init_adapter(). */
+    {
+        extern NV_STATUS rm_ref_dynamic_power(nvidia_stack_t *, nv_state_t *,
+                                              nv_dynamic_power_mode_t);
+        (void)rm_ref_dynamic_power(sp, nv, NV_DYNAMIC_PM_COARSE);
+    }
+
     nv_printf(0, "[gpuos] calling rm_init_adapter()...\n");
 
     if (!rm_init_adapter(sp, nv))
@@ -149,6 +283,20 @@ int gpuos_gpu_init_adapter(nvidia_stack_t *sp, unsigned char bus, unsigned char 
     }
 
     nv_printf(0, "[gpuos] *** rm_init_adapter() SUCCEEDED ***\n");
+
+    /* Mirror the remainder of nv_start_device() after rm_init_adapter():
+     * cache the UUID, mark the device initialized, push the dynamic-power
+     * notifier state to GSP, then drop to FINE (no-op when mode==NEVER, so the
+     * GPU stays fully powered). These finalize the OS<->GSP handshake. */
+    {
+        extern const NvU8 *rm_get_gpu_uuid_raw(nvidia_stack_t *, nv_state_t *);
+        extern void rm_request_dnotifier_state(nvidia_stack_t *, nv_state_t *);
+        extern void rm_unref_dynamic_power(nvidia_stack_t *, nv_state_t *, nv_dynamic_power_mode_t);
+        (void)rm_get_gpu_uuid_raw(sp, nv);
+        nv->flags |= NV_FLAG_INITIALIZED;
+        rm_request_dnotifier_state(sp, nv);
+        rm_unref_dynamic_power(sp, nv, NV_DYNAMIC_PM_FINE);
+    }
 
     /* Expose sp + nv to the RM escape glue so the LLM engine's HAL can issue
      * rm_ioctl()s directly (no syscall). */

@@ -96,12 +96,17 @@ static void gpuos_pci_scan(void)
     nv_printf(0, "[gpuos] %d PCI functions found, %d NVIDIA.\n", found, nvidia);
 }
 
+/* Log capture lives in gpuos_host.c; dump it to \gpuos.log at any checkpoint. */
+extern void gpuos_set_image(EFI_HANDLE h);
+extern void gpuos_flush_log(void);
+
 EFI_STATUS
 EFIAPI
 efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
 {
     /* Sets up the gnu-efi globals: ST, BS, RT. */
     InitializeLib(ImageHandle, SystemTable);
+    gpuos_set_image(ImageHandle); /* enable \gpuos.log checkpoint dumps */
 
     /* Install CPU exception handlers so faults print a frame over COM2
      * instead of silently hanging. */
@@ -129,11 +134,14 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     /* Exercise the driver's own printf (format engine + console path). */
     nv_printf(0, "\n[gpuos] driver nv_printf works: int=%d hex=0x%x str=%s\n", 42, 0xABCD, "ok");
 
-    /* Multicore self-test (MP Services). */
-    gpuos_smp_selftest();
+    /* Multicore self-test disabled: MP Services fan-out hangs on bare metal with
+     * many cores and is not needed for GPU bring-up. */
+    /* gpuos_smp_selftest(); */
+    gpuos_flush_log();
 
     /* Drive real PCI hardware through the ported os_pci_* primitives. */
     gpuos_pci_scan();
+    gpuos_flush_log();
 
     /* If a GPU was passed through, read its chip-ID register over MMIO. */
     {
@@ -141,6 +149,7 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
         nv_printf(0, "\n[gpuos] --- GPU MMIO probe ---\n");
         gpuos_gpu_mmio_probe(0, 2, 0); /* QEMU passthrough slot 00:02.0 */
     }
+    gpuos_flush_log();
 
     /* Dry-run the RM's global init through our os_* layer (no GPU needed). */
     Print(L"\n[main] --- RM global init dry-run ---\n");
@@ -150,6 +159,11 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
         int r = gpuos_driver_bringup();
         Print(L"[main] gpuos_driver_bringup returned %d\n", r);
     }
+
+    /* Persist the full RAM log to disk — survives the GPU reinit that blanks the
+     * display blank during GPU reinit, so the log is readable after reboot. */
+    gpuos_flush_log();
+    Print(L"\n[main] wrote \\gpuos.log\n");
 
     Print(L"\n Powering off in 20 seconds...\n");
 

@@ -15,11 +15,18 @@ __attribute__((weak)) void gpuos_console_puts(const char *s)
     (void)s;
 }
 
+/* Serial-only sink (GPUOS overrides); default no-op. Stub traces go here so they
+ * stay in the serial log but don't spam the VGA text console. */
+__attribute__((weak)) void gpuos_serial_puts(const char *s)
+{
+    (void)s;
+}
+
 void gpuos_stub_trace(const char *name)
 {
-    gpuos_console_puts("[gpuos][stub] ");
-    gpuos_console_puts(name);
-    gpuos_console_puts("\n");
+    gpuos_serial_puts("[gpuos][stub] ");
+    gpuos_serial_puts(name);
+    gpuos_serial_puts("\n");
 }
 
 void out_string(const char *str)

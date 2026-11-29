@@ -44,11 +44,6 @@ void os_cgroup_put(void *cgroup)
 {
     STUB_TRACE("os_cgroup_put");
 }
-NvBool os_check_access(RsAccessRight accessRight)
-{
-    STUB_TRACE("os_check_access");
-    return NV_FALSE;
-}
 void os_close_file(void *)
 {
     STUB_TRACE("os_close_file");
@@ -153,15 +148,6 @@ NvU32 os_get_current_process_flags(void)
     STUB_TRACE("os_get_current_process_flags");
     return (NvU32)0;
 }
-void os_get_current_process_name(char *, NvU32)
-{
-    STUB_TRACE("os_get_current_process_name");
-}
-NV_STATUS os_get_euid(NvU32 *)
-{
-    STUB_TRACE("os_get_euid");
-    return NV_ERR_NOT_SUPPORTED;
-}
 NvU32 os_get_grid_csp_support(void)
 {
     STUB_TRACE("os_get_grid_csp_support");
@@ -186,11 +172,6 @@ NvU32 os_get_page_refcount(NvU64 address)
 {
     STUB_TRACE("os_get_page_refcount");
     return (NvU32)0;
-}
-void *os_get_pid_info(void)
-{
-    STUB_TRACE("os_get_pid_info");
-    return (void *)0;
 }
 NvU64 os_get_reclaimable_memory_usage(void)
 {
@@ -235,11 +216,6 @@ NV_STATUS os_iommu_sva_bind(void *arg, void **handle, NvU32 *pasid)
 void os_iommu_sva_unbind(void *handle)
 {
     STUB_TRACE("os_iommu_sva_unbind");
-}
-NvBool os_is_administrator(void)
-{
-    STUB_TRACE("os_is_administrator");
-    return NV_FALSE;
 }
 NvBool os_is_bif_reset_supported(void *)
 {
@@ -296,16 +272,6 @@ void *os_map_device_paddr_range_protected(NvU64, NvU64)
     STUB_TRACE("os_map_device_paddr_range_protected");
     return (void *)0;
 }
-NV_STATUS os_memcpy_from_user(void *, const void *, NvU32)
-{
-    STUB_TRACE("os_memcpy_from_user");
-    return NV_ERR_NOT_SUPPORTED;
-}
-NV_STATUS os_memcpy_to_user(void *, const void *, NvU32)
-{
-    STUB_TRACE("os_memcpy_to_user");
-    return NV_ERR_NOT_SUPPORTED;
-}
 NV_STATUS os_numa_add_gpu_memory(void *, NvU64, NvU64, NvU32 *)
 {
     STUB_TRACE("os_numa_add_gpu_memory");
@@ -321,29 +287,6 @@ NV_STATUS os_numa_remove_gpu_memory(void *, NvU64, NvU64, NvU32)
     STUB_TRACE("os_numa_remove_gpu_memory");
     return NV_ERR_NOT_SUPPORTED;
 }
-void os_nv_cap_close_fd(int)
-{
-    STUB_TRACE("os_nv_cap_close_fd");
-}
-nv_cap_t *os_nv_cap_create_dir_entry(nv_cap_t *, const char *, int)
-{
-    STUB_TRACE("os_nv_cap_create_dir_entry");
-    return (nv_cap_t *)0;
-}
-nv_cap_t *os_nv_cap_create_file_entry(nv_cap_t *, const char *, int)
-{
-    STUB_TRACE("os_nv_cap_create_file_entry");
-    return (nv_cap_t *)0;
-}
-void os_nv_cap_destroy_entry(nv_cap_t *)
-{
-    STUB_TRACE("os_nv_cap_destroy_entry");
-}
-int os_nv_cap_validate_and_dup_fd(const nv_cap_t *, int)
-{
-    STUB_TRACE("os_nv_cap_validate_and_dup_fd");
-    return (int)0;
-}
 NV_STATUS os_offline_page_at_address(NvU64 address)
 {
     STUB_TRACE("os_offline_page_at_address");
@@ -357,10 +300,6 @@ NvBool os_pci_remove_supported(void)
 {
     STUB_TRACE("os_pci_remove_supported");
     return NV_FALSE;
-}
-void os_put_pid_info(void *pid_info)
-{
-    STUB_TRACE("os_put_pid_info");
 }
 NV_STATUS os_queue_work_item(struct os_work_queue *, void *)
 {

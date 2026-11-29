@@ -33,6 +33,7 @@ int nvmem_alloc(nvrm_t *rm, uint64_t size, int cpu_access, nvbuf_t *out)
         return -1;
     out->mem_handle = h;
     out->size = size;
+    out->vram_phys = p.offset; /* RM writes back the allocated FB offset */
 
     /* Map into the GPU virtual address space (UVM range + RM DMA map + UVM map). */
     uint64_t va = nvrm_alloc_va(rm, size, 0x10000);

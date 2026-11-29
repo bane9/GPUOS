@@ -11,6 +11,7 @@
 
 extern NvBool rm_isr(nvidia_stack_t *, nv_state_t *, NvU32 *);
 extern void rm_isr_bh_unlocked(nvidia_stack_t *, nv_state_t *);
+extern void rm_isr_bh(nvidia_stack_t *, nv_state_t *);
 extern int nv_printf(unsigned int level, const char *fmt, ...);
 
 static nvidia_stack_t *g_isr_sp;
@@ -39,11 +40,8 @@ static void gpuos_gpu_isr(void *arg)
     NvU32 need_bh = 0;
     nv_state_t *nv = (nv_state_t *)arg;
     unsigned n = ++g_isrn;
-    if (n <= 4)
-        mark('~'); /* before rm_isr */
+    (void)n;
     (void)rm_isr(g_isr_sp, nv, &need_bh);
-    if (n <= 4)
-        mark(need_bh ? '^' : '='); /* after rm_isr; ^=needs bottom half */
     if (need_bh)
         g_bh_pending = 1; /* defer; do NOT run bottom half in ISR context */
 }
@@ -68,8 +66,11 @@ void gpuos_poll_isr(void)
     if (polling || !g_isr_nv || gpuos_in_isr())
         return;
     polling = 1;
+    /* The top half takes the GPU lock; rm_isr_bh services the stall interrupt and
+     * releases it. On a GSP client rm_isr_bh_unlocked is a no-op and would leave
+     * the lock held forever, hanging the next RM call. */
     if (rm_isr(g_isr_sp, g_isr_nv, &need_bh) && need_bh)
-        rm_isr_bh_unlocked(g_isr_sp, g_isr_nv);
+        rm_isr_bh(g_isr_sp, g_isr_nv);
     polling = 0;
 }
 

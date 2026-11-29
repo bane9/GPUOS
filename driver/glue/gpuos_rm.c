@@ -11,7 +11,11 @@
  * nvfp so REGISTER_FD can link a GPU fd to the control client.
  */
 #include "gpuos_host.h"
+#include "nv-ioctl-numbers.h"
+#include "nv-unix-nvos-params-wrappers.h"
 #include "nv.h"
+#include "nv_escape.h"
+#include "nvos.h"
 #include "os/os.h"
 
 extern NV_STATUS NV_API_CALL rm_ioctl(nvidia_stack_t *, nv_state_t *, nv_file_private_t *, NvU32,
@@ -36,6 +40,10 @@ typedef struct gpuos_rmh
     nv_state_t *nv;         /* device scope for rm_ioctl */
     int kind;
     int fd; /* token for nv_get_file_private */
+    /* mapping state: RM_MAP_MEMORY stores a mapping context in file_va and the
+     * returned CPU (identity) address is captured for gpuos_rm_map. */
+    void *file_va; /* nv_alloc_mapping_list_node_t* list head */
+    NvU64 map_addr;
 } gpuos_rmh;
 
 #define GPUOS_MAXFD 256
@@ -110,7 +118,20 @@ int gpuos_rm_escape(void *hv, int kind, unsigned nr, void *arg, unsigned argsize
     if (!h)
         return -1;
     s = rm_ioctl(g_sp, h->nv, &h->nvfp, (NvU32)nr, arg, (NvU32)argsize);
-    return (s == NV_OK) ? 0 : -1;
+    if (s != NV_OK)
+        return -1;
+
+    /* RM_MAP_MEMORY returns the CPU (kernel/identity) address in the NVOS33
+     * result; capture it onto the fd that will be mmap'd (nvos33.fd). */
+    if (nr == NV_ESC_RM_MAP_MEMORY && arg)
+    {
+        nv_ioctl_nvos33_parameters_with_fd *p = arg;
+        int mfd = p->fd;
+        NvU64 addr = (NvU64)(NvUPtr)p->params.pLinearAddress;
+        if (p->params.status == 0 && mfd > 0 && mfd < GPUOS_MAXFD && g_fd[mfd])
+            g_fd[mfd]->map_addr = addr;
+    }
+    return 0;
 }
 
 int gpuos_rm_fd(void *hv)
@@ -121,11 +142,13 @@ int gpuos_rm_fd(void *hv)
 
 void *gpuos_rm_map(void *hv, NvU64 offset, NvU64 size, int prot)
 {
-    (void)hv;
-    (void)offset;
+    gpuos_rmh *h = hv;
     (void)size;
     (void)prot;
-    return 0; /* Phase 2b: route RM_MAP_MEMORY mmap context -> identity BAR addr */
+    if (!h || !h->map_addr)
+        return 0;
+    /* identity-mapped: the kernel/CPU address RM returned is directly usable */
+    return (void *)(NvUPtr)(h->map_addr + offset);
 }
 
 /* ---- OS hooks RmIoctl depends on ---- */
@@ -155,6 +178,25 @@ nv_state_t *NV_API_CALL nv_get_state_ptr_from_nvfp(nv_file_private_t *nvfp)
         return 0;
     h = (gpuos_rmh *)((char *)nvfp - (unsigned long)&((gpuos_rmh *)0)->nvfp);
     return h->nv;
+}
+
+/* Per-file mapping list head (RM stores/reads the user mapping context here).
+ * No locking needed in the single-threaded ring-0 context. */
+nv_alloc_mapping_list_node_t **NV_API_CALL nv_acquire_file_va(nv_file_private_t *nvfp,
+                                                              NvBool bWrite)
+{
+    gpuos_rmh *h;
+    (void)bWrite;
+    if (!nvfp)
+        return 0;
+    h = (gpuos_rmh *)((char *)nvfp - (unsigned long)&((gpuos_rmh *)0)->nvfp);
+    return (nv_alloc_mapping_list_node_t **)&h->file_va;
+}
+
+void NV_API_CALL nv_release_file_va(nv_file_private_t *nvfp, NvBool bWrite)
+{
+    (void)nvfp;
+    (void)bWrite;
 }
 
 /* ---- ring-0 RM escape self-test ----
@@ -191,6 +233,7 @@ typedef struct
 #define GRM_NV20_SUBDEVICE_0 0x2080u
 #define GRM_BUILD_VERSION_V2 0x0000013eu
 
+static NvU32 g_grm_last_status;
 static NvU32 grm_alloc(void *ctl, NvU32 client, NvU32 parent, NvU32 cls, void *params, NvU32 psz)
 {
     os21_t p;
@@ -203,7 +246,11 @@ static NvU32 grm_alloc(void *ctl, NvU32 client, NvU32 parent, NvU32 cls, void *p
     p.pAllocParms = (NvU64)(NvUPtr)params;
     p.paramsSize = psz;
     if (gpuos_rm_escape(ctl, K_CTL, NV_ESC_RM_ALLOC, &p, sizeof p) != 0)
+    {
+        g_grm_last_status = 0xffffffff; /* escape/rm_ioctl failed */
         return 0;
+    }
+    g_grm_last_status = p.status;
     return p.status == 0 ? p.hObjectNew : 0;
 }
 
@@ -259,11 +306,10 @@ int gpuos_rm_selftest(void)
     }
     {
         int ctl_fd = gpuos_rm_fd(ctl);
-        if (gpuos_rm_escape(gpu, K_GPU, NV_ESC_REGISTER_FD, &ctl_fd, sizeof ctl_fd) != 0)
-        {
-            nv_printf(0, "[gpuos] rm_selftest: REGISTER_FD failed\n");
+        int rf = gpuos_rm_escape(gpu, K_GPU, NV_ESC_REGISTER_FD, &ctl_fd, sizeof ctl_fd);
+        nv_printf(0, "[gpuos] rm_selftest: REGISTER_FD(ctl_fd=%d) rc=%d\n", ctl_fd, rf);
+        if (rf != 0)
             return -4;
-        }
     }
 
     /* device + subdevice */
@@ -273,7 +319,8 @@ int gpuos_rm_selftest(void)
             ((char *)&dp)[i] = 0;
         dp.hClientShare = client;
         device = grm_alloc(ctl, client, client, GRM_NV01_DEVICE_0, &dp, sizeof dp);
-        nv_printf(0, "[gpuos] rm_selftest: device = 0x%08x\n", device);
+        nv_printf(0, "[gpuos] rm_selftest: device = 0x%08x (status 0x%x)\n", device,
+                  g_grm_last_status);
         if (!device)
             return -5;
     }

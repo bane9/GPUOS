@@ -56,11 +56,6 @@ NV_STATUS nv_acquire_fabric_mgmt_cap(int, int *)
     STUB_TRACE("nv_acquire_fabric_mgmt_cap");
     return NV_ERR_NOT_SUPPORTED;
 }
-nv_alloc_mapping_list_node_t **nv_acquire_file_va(nv_file_private_t *, NvBool)
-{
-    STUB_TRACE("nv_acquire_file_va");
-    return (nv_alloc_mapping_list_node_t **)0;
-}
 void nv_acquire_mmap_lock(nv_state_t *)
 {
     STUB_TRACE("nv_acquire_mmap_lock");
@@ -380,11 +375,6 @@ NvBool nv_is_chassis_notebook(void)
     STUB_TRACE("nv_is_chassis_notebook");
     return NV_FALSE;
 }
-NvBool nv_is_gpu_accessible(nv_state_t *)
-{
-    STUB_TRACE("nv_is_gpu_accessible");
-    return NV_FALSE;
-}
 NV_STATUS nv_log_error(nv_state_t *, NvU32, const char *, va_list)
 {
     STUB_TRACE("nv_log_error");
@@ -442,10 +432,6 @@ NV_STATUS nv_register_user_pages(nv_state_t *, NvU64, NvU64 *, void *, void **, 
 {
     STUB_TRACE("nv_register_user_pages");
     return NV_ERR_NOT_SUPPORTED;
-}
-void nv_release_file_va(nv_file_private_t *, NvBool)
-{
-    STUB_TRACE("nv_release_file_va");
 }
 void nv_release_mmap_lock(nv_state_t *)
 {

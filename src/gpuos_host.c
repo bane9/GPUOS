@@ -39,9 +39,148 @@ static void com2_putc(char c)
     outb_(COM2, (UINT8)c);
 }
 
+/* --- legacy VGA text-mode console (0xB8000) ------------------------------- *
+ * Independent of the NVIDIA GPU / UEFI GOP: once we take over the GPU the GOP
+ * console dies, and on bare metal serial may be unwired. Writing the legacy VGA
+ * text buffer gives on-screen logs as long as a VGA-compatible path is in text
+ * mode. 80x25, 2 bytes/cell (char + attr), white-on-black, scrolls. */
+#define VGA_TEXT_BUF 0xB8000
+static int vga_row = 0, vga_col = 0;
+static void vga_putc(char c)
+{
+    volatile unsigned short *vga = (volatile unsigned short *)(UINTN)VGA_TEXT_BUF;
+    if (c == '\r')
+    {
+        vga_col = 0;
+        return;
+    }
+    if (c == '\n')
+    {
+        vga_col = 0;
+        vga_row++;
+    }
+    else
+    {
+        vga[vga_row * 80 + vga_col] = (unsigned short)((0x0F << 8) | (unsigned char)c);
+        if (++vga_col >= 80)
+        {
+            vga_col = 0;
+            vga_row++;
+        }
+    }
+    if (vga_row >= 25)
+    {
+        int i;
+        for (i = 0; i < 24 * 80; i++)
+            vga[i] = vga[i + 80];
+        for (i = 24 * 80; i < 25 * 80; i++)
+            vga[i] = (unsigned short)((0x0F << 8) | ' ');
+        vga_row = 24;
+    }
+}
+
+/* --- RAM log ring buffer -------------------------------------------------- *
+ * Captures all console output so it can be dumped to disk after bring-up, even
+ * though the GPU reinit (GSP boot) kills the VGA/GOP display mid-boot. Ring: on
+ * overflow the oldest bytes are overwritten, so the tail is always retained. */
+#define LOGBUF_SIZE (1024 * 1024)
+static char g_logbuf[LOGBUF_SIZE];
+static UINTN g_logpos = 0;
+static int g_logwrap = 0;
+static void logbuf_append(const char *s)
+{
+    for (; *s; s++)
+    {
+        g_logbuf[g_logpos++] = *s;
+        if (g_logpos >= LOGBUF_SIZE)
+        {
+            g_logpos = 0;
+            g_logwrap = 1;
+        }
+    }
+}
+/* Write the captured RAM log to \gpuos.log on the boot ESP. Callable at any
+ * checkpoint so a hang anywhere still leaves a readable log. Safe to call from
+ * the main thread only (uses Boot Services); skipped in ISR / before the image
+ * handle is set. */
+static EFI_HANDLE g_img_handle;
+static int g_flushing;
+void gpuos_set_image(EFI_HANDLE h)
+{
+    g_img_handle = h;
+}
+void gpuos_flush_log(void)
+{
+    EFI_LOADED_IMAGE *li = NULL;
+    EFI_FILE_HANDLE root = NULL, f = NULL;
+    UINTN sz;
+    if (!g_img_handle || g_flushing || gpuos_in_isr())
+        return;
+    g_flushing = 1;
+    if (!EFI_ERROR(uefi_call_wrapper(BS->HandleProtocol, 3, g_img_handle, &LoadedImageProtocol,
+                                     (void **)&li)) &&
+        li)
+    {
+        root = LibOpenRoot(li->DeviceHandle);
+    }
+    if (root)
+    {
+        if (!EFI_ERROR(uefi_call_wrapper(root->Open, 5, root, &f, L"gpuos.log",
+                                         EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0)))
+            uefi_call_wrapper(f->Delete, 1, f);
+        f = NULL;
+        if (!EFI_ERROR(uefi_call_wrapper(
+                root->Open, 5, root, &f, L"gpuos.log",
+                EFI_FILE_MODE_CREATE | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_READ, 0)) &&
+            f)
+        {
+            if (g_logwrap)
+            {
+                sz = LOGBUF_SIZE - g_logpos;
+                uefi_call_wrapper(f->Write, 3, f, &sz, g_logbuf + g_logpos);
+                sz = g_logpos;
+                uefi_call_wrapper(f->Write, 3, f, &sz, g_logbuf);
+            }
+            else
+            {
+                sz = g_logpos;
+                uefi_call_wrapper(f->Write, 3, f, &sz, g_logbuf);
+            }
+            uefi_call_wrapper(f->Flush, 1, f);
+            uefi_call_wrapper(f->Close, 1, f);
+        }
+        uefi_call_wrapper(root->Close, 1, root);
+    }
+    g_flushing = 0;
+}
+
+/* Return the captured log as up to two chronological segments. */
+void gpuos_log_get(const char **p1, UINTN *n1, const char **p2, UINTN *n2)
+{
+    if (g_logwrap)
+    {
+        *p1 = g_logbuf + g_logpos;
+        *n1 = LOGBUF_SIZE - g_logpos;
+        *p2 = g_logbuf;
+        *n2 = g_logpos;
+    }
+    else
+    {
+        *p1 = g_logbuf;
+        *n1 = g_logpos;
+        *p2 = (const char *)0;
+        *n2 = 0;
+    }
+}
+
 /* --- console ------------------------------------------------------------- */
 /* Strong override of the weak default in the driver's stub_support.c.
  * Writes ASCII to ConOut (screen) and raw to COM2 (log), '\n' -> '\r\n'. */
+/* Set once the RM owns the GPU: the UEFI GOP framebuffer lives in BAR1, and after
+ * the RM rebinds BAR1 to its own page tables every ConOut/VGA write to it takes a
+ * BAR1 MMU fault (suspected to leave the aperture returning 0xbad0acNN). */
+int gpuos_conout_off;
+
 void gpuos_console_puts(const char *s)
 {
     CHAR16 buf[256];
@@ -49,8 +188,15 @@ void gpuos_console_puts(const char *s)
     const char *p;
     if (!s)
         return;
+    logbuf_append(s); /* capture for post-bringup disk dump */
     for (p = s; *p; p++)
+    {
         com2_putc(*p); /* clean serial log (always safe: raw port I/O) */
+        if (!gpuos_conout_off)
+            vga_putc(*p); /* legacy VGA text buffer (bare-metal visible) */
+    }
+    if (gpuos_conout_off)
+        return;
     /* UEFI firmware (ConOut) is NOT reentrant. If we're in interrupt context,
      * a main-thread ConOut call may be in progress; calling it again would
      * deadlock. COM2 above already captured the text, so stop here. */
@@ -70,6 +216,20 @@ void gpuos_console_puts(const char *s)
     }
     buf[n] = 0;
     uefi_call_wrapper(ST->ConOut->OutputString, 2, ST->ConOut, buf);
+}
+
+/* Serial-only output (COM2) — no VGA, no ConOut. High-volume stub traces use
+ * this so the 25-line VGA screen stays readable while the serial log stays
+ * complete. */
+void gpuos_serial_puts(const char *s)
+{
+    if (!s)
+        return;
+    logbuf_append(s); /* also capture to the RAM log -> \gpuos.log, so the stub-hit
+                       * list is available for post-boot analysis (not shown on VGA/ConOut
+                       * to avoid spamming the screen). */
+    for (; *s; s++)
+        com2_putc(*s);
 }
 
 /* --- memory -------------------------------------------------------------- */
