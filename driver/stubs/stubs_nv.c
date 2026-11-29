@@ -70,17 +70,6 @@ NV_STATUS nv_alias_pages(nv_state_t *, NvU32, NvU64, NvU32, NvU32, NvU64, NvU64 
     STUB_TRACE("nv_alias_pages");
     return NV_ERR_NOT_SUPPORTED;
 }
-void *nv_alloc_kernel_mapping(nv_state_t *, void *, NvU64, NvU32, NvU64, void **)
-{
-    STUB_TRACE("nv_alloc_kernel_mapping");
-    return (void *)0;
-}
-NV_STATUS nv_alloc_pages(nv_state_t *, NvU32, NvU64, NvBool, NvU32, NvBool, NvBool, NvS32, NvU64 *,
-                         void **)
-{
-    STUB_TRACE("nv_alloc_pages");
-    return NV_ERR_NOT_SUPPORTED;
-}
 NV_STATUS nv_alloc_user_mapping(nv_state_t *, void *, NvU64, NvU32, NvU64, NvU32, NvU64 *, void **)
 {
     STUB_TRACE("nv_alloc_user_mapping");
@@ -227,15 +216,6 @@ NV_STATUS nv_enable_clk(nv_state_t *, TEGRASOC_WHICH_CLK)
 void nv_flush_coherent_cpu_cache_range(nv_state_t *nv, NvU64 cpu_virtual, NvU64 size)
 {
     STUB_TRACE("nv_flush_coherent_cpu_cache_range");
-}
-void nv_free_kernel_mapping(nv_state_t *, void *, void *, void *)
-{
-    STUB_TRACE("nv_free_kernel_mapping");
-}
-NV_STATUS nv_free_pages(nv_state_t *, NvU32, NvBool, NvU32, void *)
-{
-    STUB_TRACE("nv_free_pages");
-    return NV_ERR_NOT_SUPPORTED;
 }
 void nv_free_user_mapping(nv_state_t *, void *, NvU64, void *)
 {

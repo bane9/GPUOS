@@ -71,3 +71,8 @@ os_snprintf
 os_registry_init
 nv_get_firmware
 nv_put_firmware
+nv_alloc_pages
+nv_free_pages
+nv_alloc_kernel_mapping
+nv_free_kernel_mapping
+os_get_monotonic_time_ns_hr

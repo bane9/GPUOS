@@ -1,10 +1,12 @@
 _GLOBAL_OFFSET_TABLE_
 gpuos_alloc
 gpuos_alloc_pages
+gpuos_apic_id
 gpuos_free
 gpuos_free_pages
 gpuos_gsp_ga10x_end
 gpuos_gsp_ga10x_start
+gpuos_irq_register
 gpuos_phys_to_virt
 gpuos_stall_us
 gpuos_time_ns

@@ -33,4 +33,12 @@ void *gpuos_phys_to_virt(gpuos_u64 pa);
 gpuos_u64 gpuos_time_ns(void); /* monotonic nanoseconds */
 void gpuos_stall_us(gpuos_u64 us);
 
+/* --- interrupts ---------------------------------------------------------- */
+/* Install an IDT handler for a device interrupt; handler(arg) runs on each
+ * delivery (LAPIC EOI sent automatically after). Returns the interrupt vector
+ * to program into the device's MSI, or -1 on failure. */
+int gpuos_irq_register(void (*handler)(void *), void *arg);
+/* BSP local-APIC id, for the MSI message destination. */
+unsigned int gpuos_apic_id(void);
+
 #endif /* GPUOS_HOST_H */

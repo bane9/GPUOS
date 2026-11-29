@@ -177,11 +177,6 @@ NvU64 os_get_max_user_va(void)
     STUB_TRACE("os_get_max_user_va");
     return (NvU64)0;
 }
-NvU64 os_get_monotonic_time_ns_hr(void)
-{
-    STUB_TRACE("os_get_monotonic_time_ns_hr");
-    return (NvU64)0;
-}
 NV_STATUS os_get_numa_node_memory_usage(NvS32, NvU64 *, NvU64 *)
 {
     STUB_TRACE("os_get_numa_node_memory_usage");

@@ -24,6 +24,11 @@ NvU64 os_get_monotonic_time_ns(void)
     return gpuos_time_ns();
 }
 
+NvU64 os_get_monotonic_time_ns_hr(void)
+{
+    return gpuos_time_ns();
+}
+
 NvU64 os_get_monotonic_tick_resolution_ns(void)
 {
     return 1; /* report nanosecond resolution */
