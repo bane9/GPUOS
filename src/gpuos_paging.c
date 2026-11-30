@@ -137,3 +137,92 @@ int gpuos_map_mmio_wc(uint64_t phys, uint64_t size)
 {
     return map_range(phys, size, 1);
 }
+
+#define TWO_MB 0x200000ULL
+#define FOUR_K 0x1000ULL
+
+/* Change the CPU cache attribute of an identity-mapped RAM range to UC (uc=1) or
+ * back to WB (uc=0), splitting any covering 1GiB/2MiB pages down to 4KiB so only
+ * the requested pages change. Needed because the RM maps NV_MEMORY_UNCACHED
+ * sysmem non-coherently on the GPU (no-snoop DMA); without a matching UC CPU
+ * mapping the CPU reads stale cached data after a GPU write (the CE self-test). */
+static int set_cache_range(uint64_t phys, uint64_t size, int uc)
+{
+    uint64_t *pml4 = (uint64_t *)(read_cr3() & PTE_ADDR);
+    uint64_t cr0 = read_cr0();
+    uint64_t a = phys & ~(FOUR_K - 1);
+    uint64_t end = (phys + size + FOUR_K - 1) & ~(FOUR_K - 1);
+    int rc = 0;
+
+    write_cr0(cr0 & ~CR0_WP); /* OVMF marks page-table pages read-only */
+    for (; a < end; a += FOUR_K)
+    {
+        uint64_t i4 = (a >> 39) & 0x1FF, i3 = (a >> 30) & 0x1FF, i2 = (a >> 21) & 0x1FF,
+                 i1 = (a >> 12) & 0x1FF;
+        uint64_t *pdpt, *pd, *pt;
+
+        if (!(pml4[i4] & PTE_P))
+        {
+            rc = -1;
+            break;
+        }
+        pdpt = (uint64_t *)(pml4[i4] & PTE_ADDR);
+        if (!(pdpt[i3] & PTE_P))
+        {
+            rc = -1;
+            break;
+        }
+        if (pdpt[i3] & PTE_PS) /* split 1GiB -> 512x2MiB */
+        {
+            uint64_t base = pdpt[i3] & PTE_ADDR & ~(GIB - 1);
+            uint64_t *np = alloc_zeroed_pt();
+            if (!np)
+            {
+                rc = -1;
+                break;
+            }
+            for (int j = 0; j < 512; j++)
+                np[j] = (base + (uint64_t)j * TWO_MB) | PTE_P | PTE_RW | PTE_PS;
+            pdpt[i3] = ((uint64_t)np & PTE_ADDR) | PTE_P | PTE_RW;
+        }
+        pd = (uint64_t *)(pdpt[i3] & PTE_ADDR);
+        if (!(pd[i2] & PTE_P))
+        {
+            rc = -1;
+            break;
+        }
+        if (pd[i2] & PTE_PS) /* split 2MiB -> 512x4KiB */
+        {
+            uint64_t base = pd[i2] & PTE_ADDR & ~(TWO_MB - 1);
+            uint64_t *np = alloc_zeroed_pt();
+            if (!np)
+            {
+                rc = -1;
+                break;
+            }
+            for (int j = 0; j < 512; j++)
+                np[j] = (base + (uint64_t)j * FOUR_K) | PTE_P | PTE_RW;
+            pd[i2] = ((uint64_t)np & PTE_ADDR) | PTE_P | PTE_RW;
+        }
+        pt = (uint64_t *)(pd[i2] & PTE_ADDR);
+        {
+            uint64_t e = pt[i1] & ~(PTE_PCD | PTE_PWT);
+            if (uc)
+                e |= (PTE_PCD | PTE_PWT); /* PAT index 3 = UC (PAT bit clear) */
+            pt[i1] = e;
+        }
+    }
+    write_cr0(cr0);
+    __asm__ __volatile__("wbinvd" ::: "memory"); /* drop stale WB lines for these pages */
+    reload_cr3();                                /* flush TLB */
+    return rc;
+}
+
+int gpuos_set_mem_uc(uint64_t phys, uint64_t size)
+{
+    return set_cache_range(phys, size, 1);
+}
+int gpuos_set_mem_wb(uint64_t phys, uint64_t size)
+{
+    return set_cache_range(phys, size, 0);
+}

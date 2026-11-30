@@ -18,6 +18,8 @@ gpuos_map_mmio_wc
 gpuos_pat_init_wc
 gpuos_phys_to_virt
 gpuos_run_llm
+gpuos_set_mem_uc
+gpuos_set_mem_wb
 gpuos_stall_us
 gpuos_time_ns
 gpuos_ucodes_ga10x_end

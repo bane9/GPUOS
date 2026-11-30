@@ -19,6 +19,11 @@ extern int nv_printf(unsigned int level, const char *fmt, ...);
 #define GFX_V_OFFSET (-1)
 #endif
 
+/* Integer font magnification. 0 = auto (resolution/DPI-based); else forced. */
+#ifndef GFX_FONT_SCALE
+#define GFX_FONT_SCALE 0
+#endif
+
 static struct
 {
     int ok;                /* a back buffer + target exist */
@@ -32,6 +37,7 @@ static struct
     uint32_t gop_w, gop_h, gop_depth, gop_pitch_bytes;
     uint64_t gop_size;
     /* text cursor + dirty tracking */
+    uint32_t scale; /* integer font magnification */
     uint32_t cols, rows, cx, cy;
     uint32_t dirty_y0, dirty_y1;
 } G;
@@ -135,15 +141,30 @@ void gpuos_gfx_init(void)
         G.back[i] = BG;
 
     G.fb = (volatile uint32_t *)(UINTN)G.gop_phys; /* GOP FB is identity-mapped pre-GSP */
-    G.cols = G.w / GLYPH_W;
-    G.rows = G.h / GLYPH_H;
+
+    /* Font scale: an 8x16 glyph is tiny on a high-res panel, so scale it up by an
+     * integer factor. GFX_FONT_SCALE forces a value; 0 = auto, aiming for ~48 text
+     * rows on screen (a DPI-style normalization: more vertical pixels -> larger
+     * glyphs to keep a roughly constant physical text size). ~2x at 1440p. */
+    {
+        uint32_t s = GFX_FONT_SCALE;
+        if (s == 0)
+            s = (G.h + (GLYPH_H * 48) / 2) / (GLYPH_H * 48); /* round(h / (16*48)) */
+        if (s < 1)
+            s = 1;
+        if (s > 6)
+            s = 6;
+        G.scale = s;
+    }
+    G.cols = G.w / (GLYPH_W * G.scale);
+    G.rows = G.h / (GLYPH_H * G.scale);
     G.cx = G.cy = 0;
     G.dirty_y0 = 0;
     G.dirty_y1 = G.h;
     G.ok = 1;
     G.enabled = 1;
-    nv_printf(0, "[gfx] GOP %ux%u pitch=%upx fb=0x%lx (%lu KiB) cols=%u rows=%u\n", G.w, G.h,
-              G.fb_pitch_px, G.gop_phys, G.gop_size >> 10, G.cols, G.rows);
+    nv_printf(0, "[gfx] GOP %ux%u pitch=%upx fb=0x%lx (%lu KiB) scale=%ux cols=%u rows=%u\n", G.w,
+              G.h, G.fb_pitch_px, G.gop_phys, G.gop_size >> 10, G.scale, G.cols, G.rows);
     gpuos_gfx_flush();
 }
 
@@ -192,18 +213,26 @@ void gpuos_gfx_enable(int on)
 static void draw_glyph(unsigned char c, uint32_t px, uint32_t py)
 {
     const unsigned char *g = font8x16[c];
+    uint32_t s = G.scale;
     for (uint32_t r = 0; r < GLYPH_H; r++)
     {
         unsigned char bits = g[r];
-        uint32_t *row = G.back + (uint64_t)(py + r) * G.w + px;
-        for (uint32_t b = 0; b < GLYPH_W; b++)
-            row[b] = (bits & (0x80 >> b)) ? FG : BG;
+        for (uint32_t sy = 0; sy < s; sy++)
+        {
+            uint32_t *row = G.back + (uint64_t)(py + r * s + sy) * G.w + px;
+            for (uint32_t b = 0; b < GLYPH_W; b++)
+            {
+                uint32_t col = (bits & (0x80 >> b)) ? FG : BG;
+                for (uint32_t sx = 0; sx < s; sx++)
+                    row[b * s + sx] = col;
+            }
+        }
     }
 }
 
 static void scroll_one_line(void)
 {
-    uint32_t line = GLYPH_H;
+    uint32_t line = GLYPH_H * G.scale;
     uint64_t rowpx = (uint64_t)G.w;
     /* shift up by one glyph row */
     uint64_t move = (uint64_t)(G.h - line) * rowpx;
@@ -230,9 +259,9 @@ void gpuos_gfx_putc(char ch)
         if (G.cx > 0)
         {
             G.cx--;
-            uint32_t px = G.cx * GLYPH_W, py = G.cy * GLYPH_H;
+            uint32_t px = G.cx * GLYPH_W * G.scale, py = G.cy * GLYPH_H * G.scale;
             draw_glyph(' ', px, py);
-            mark_dirty(py, py + GLYPH_H);
+            mark_dirty(py, py + GLYPH_H * G.scale);
         }
         return;
     }
@@ -257,9 +286,9 @@ void gpuos_gfx_putc(char ch)
             scroll_one_line();
             G.cy = G.rows - 1;
         }
-        uint32_t px = G.cx * GLYPH_W, py = G.cy * GLYPH_H;
+        uint32_t px = G.cx * GLYPH_W * G.scale, py = G.cy * GLYPH_H * G.scale;
         draw_glyph(c, px, py);
-        mark_dirty(py, py + GLYPH_H);
+        mark_dirty(py, py + GLYPH_H * G.scale);
         G.cx++;
         return;
     }
