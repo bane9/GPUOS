@@ -94,11 +94,12 @@ struct timespec
 };
 int clock_gettime(int clk, struct timespec *ts)
 {
+    /* Use the calibrated TSC clock (gpuos_host.c), not a hardcoded 3 GHz guess.
+     * The old tsc/3 assumed a 3 GHz TSC; on a 4.29 GHz part that overstated
+     * elapsed time by ~1.43x and understated every tok/s measurement to match. */
+    extern unsigned long long gpuos_time_ns(void);
     (void)clk;
-    unsigned lo, hi;
-    __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
-    uint64_t tsc = ((uint64_t)hi << 32) | lo;
-    uint64_t ns = tsc / 3; /* ~3 GHz; coarse */
+    uint64_t ns = gpuos_time_ns();
     ts->tv_sec = (long)(ns / 1000000000ULL);
     ts->tv_nsec = (long)(ns % 1000000000ULL);
     return 0;

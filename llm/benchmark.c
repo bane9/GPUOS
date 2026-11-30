@@ -1,5 +1,5 @@
 /* [[benchmark]] mode — see benchmark.h. */
-#include "benchmark.h"
+#include "benchmark.h" /* pulls forward.h -> nv/nvcompute.h (nvcompute_read_clock) */
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -201,8 +201,10 @@ int llm_benchmark(llama_t *m, tokenizer_t *tk, void (*out)(const char *))
 
         if ((p + 1) % 10 == 0)
         {
-            snprintf(buf, sizeof buf, "[benchmark] %d/%d  (last %d.%d tok/s)\n", p + 1, NPROMPTS,
-                     tps10[p] / 10, tps10[p] % 10);
+            uint32_t gpc = 0, dram = 0; /* sample clocks to see if they hold under load */
+            nvcompute_read_clock(m->cc, &gpc, &dram);
+            snprintf(buf, sizeof buf, "[benchmark] %d/%d  (last %d.%d tok/s)  gpc=%u dram=%u MHz\n",
+                     p + 1, NPROMPTS, tps10[p] / 10, tps10[p] % 10, gpc, dram);
             out(buf);
         }
     }

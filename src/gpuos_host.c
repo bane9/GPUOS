@@ -370,10 +370,13 @@ static void calibrate_tsc(void)
     t0 = rdtsc();
     uefi_call_wrapper(BS->Stall, 1, 50000); /* 50 ms */
     t1 = rdtsc();
-    tsc_hz = (t1 - t0) * 20; /* ticks per second */
+    tsc_hz = (t1 - t0) * 20; /* ticks per second (50ms * 20 = 1s) */
     tsc_base = t1;
     if (tsc_hz == 0)
         tsc_hz = 1000000000ULL; /* avoid div-by-zero */
+    extern int nv_printf(unsigned int, const char *, ...);
+    nv_printf(0, "[time] TSC calibrated: %llu Hz (%llu MHz) via BS->Stall(50ms)\n",
+              (unsigned long long)tsc_hz, (unsigned long long)(tsc_hz / 1000000));
 }
 
 gpuos_u64 gpuos_time_ns(void)

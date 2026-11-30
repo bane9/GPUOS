@@ -121,6 +121,12 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     extern void gpuos_gfx_init(void);
     gpuos_gfx_init();
 
+    /* Force TSC calibration early so the [time] line prints regardless of GPU. */
+    {
+        extern unsigned long long gpuos_time_ns(void);
+        (void)gpuos_time_ns();
+    }
+
     Print(L"========================================\n");
     Print(L" Hello, world from GPUOS!\n");
     Print(L" A UEFI application on QEMU + OVMF.\n");
