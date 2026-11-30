@@ -61,7 +61,7 @@ $(BUILD)/forward_test: host/forward_test.c forward.c gguf.c nv/nvcompute.c nv/nv
 $(BUILD)/tok_test: host/tok_test.c tokenizer.c gguf.c | $(BUILD)
 	$(CC) $(CFLAGS) $^ -o $@
 
-$(BUILD)/chat: host/chat.c forward.c tokenizer.c gguf.c nv/nvcompute.c nv/nvelf.c nv/nvchan.c nv/nvmem.c nv/nvrm.c $(HAL_HOST) | $(BUILD) $(KERNELS)
+$(BUILD)/chat: host/chat.c benchmark.c forward.c tokenizer.c gguf.c nv/nvcompute.c nv/nvelf.c nv/nvchan.c nv/nvmem.c nv/nvrm.c $(HAL_HOST) | $(BUILD) $(KERNELS)
 	$(CC) $(CFLAGS) $^ -o $@ -lm
 
 kernels/%.cubin: kernels/%.cu

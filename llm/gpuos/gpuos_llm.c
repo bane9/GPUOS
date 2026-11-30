@@ -2,6 +2,7 @@
  * UEFI boot volume, parses, tokenizes a prompt, runs the GPU forward pass with a
  * KV cache, and prints the greedily-decoded reply. Mirrors llm/host/chat.c but
  * with GPUOS file I/O and console output (no mmap / fopen / printf). */
+#include "benchmark.h"
 #include "forward.h"
 #include "gguf.h"
 #include "tokenizer.h"
@@ -130,6 +131,11 @@ int gpuos_run_llm(void)
             continue;
         if (!strcmp(line, "/quit") || !strcmp(line, "/exit"))
             break;
+        if (!strcmp(line, "[[benchmark]]"))
+        {
+            llm_benchmark(&m, tk, gpuos_console_puts);
+            continue;
+        }
 
         /* Build this user turn + the assistant header (BOS only on a fresh ctx). */
         n = 0;

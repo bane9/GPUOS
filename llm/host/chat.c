@@ -1,6 +1,7 @@
 /* Llama-3.2-1B chat on the GPU via direct driver ioctls — the full host-side
  * engine: tokenize a prompt, run the GPU forward pass with a KV cache, greedily
  * decode, and print the detokenized reply. */
+#include "benchmark.h"
 #include "forward.h"
 #include "gguf.h"
 #include "tokenizer.h"
@@ -44,13 +45,20 @@ static int push(int *ids, int n, int cap, int v)
     return n + 1;
 }
 
+/* Line printer for the benchmark suite. */
+static void hout(const char *s)
+{
+    fputs(s, stdout);
+    fflush(stdout);
+}
+
 int main(int argc, char **argv)
 {
     const char *gpath = "/tmp/claude-1000/-home-bane-Projects/ae3ae601-9630-459c-b862-6d8725fd1cc0/"
                         "scratchpad/weights/Llama-3.2-1B-Instruct-F16.gguf";
     const char *cpath = "kernels/llama.cubin";
-    const char *prompt = "What is the capital of France?";
-    int max_new = 128;
+    const char *prompt = NULL; /* NULL => interactive REPL */
+    int max_new = 256;
     for (int i = 1; i < argc; i++)
     {
         if (!strcmp(argv[i], "-m") && i + 1 < argc)
@@ -108,80 +116,130 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    /* build the chat prompt: BOS + user turn + assistant header */
     int SH = tok_special(tk, "<|start_header_id|>"), EH = tok_special(tk, "<|end_header_id|>");
     int EOT = tok_special(tk, "<|eot_id|>"), BOS = tok_special(tk, "<|begin_of_text|>");
-    int cap = 4096, *ids = malloc(cap * sizeof(int)), n = 0, tmp[1024];
-    n = push(ids, n, cap, BOS);
-    n = push(ids, n, cap, SH);
-    {
-        int c = tok_encode(tk, "user", tmp, 1024);
-        for (int i = 0; i < c; i++)
-            n = push(ids, n, cap, tmp[i]);
-    }
-    n = push(ids, n, cap, EH);
-    {
-        int c = tok_encode(tk, "\n\n", tmp, 1024);
-        for (int i = 0; i < c; i++)
-            n = push(ids, n, cap, tmp[i]);
-    }
-    {
-        int c = tok_encode(tk, prompt, tmp, 1024);
-        for (int i = 0; i < c; i++)
-            n = push(ids, n, cap, tmp[i]);
-    }
-    n = push(ids, n, cap, EOT);
-    n = push(ids, n, cap, SH);
-    {
-        int c = tok_encode(tk, "assistant", tmp, 1024);
-        for (int i = 0; i < c; i++)
-            n = push(ids, n, cap, tmp[i]);
-    }
-    n = push(ids, n, cap, EH);
-    {
-        int c = tok_encode(tk, "\n\n", tmp, 1024);
-        for (int i = 0; i < c; i++)
-            n = push(ids, n, cap, tmp[i]);
-    }
-
-    printf("prompt: %s\n\n--- response ---\n", prompt);
-    struct timespec t0;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
-
-    /* prefill */
+    int EOTX = tok_special(tk, "<|end_of_text|>");
+    int cap = 8192, *ids = malloc(cap * sizeof(int)), tmp[1024];
     int pos = 0, next = -1;
-    for (int i = 0; i < n; i++)
+    const int MAX_SEQ = 1900;
+    int interactive = (prompt == NULL);
+    char line[1024];
+
+    if (interactive)
+        printf("\n=== GPUOS LLM (host) — Llama-3.2-1B on the GPU ===\n"
+               "Type a message and press Enter.  Ctrl-D or /quit to exit.\n");
+
+    for (;;)
     {
-        next = llama_decode(&m, ids[i], pos++);
-        if (next < 0)
+        if (interactive)
+        {
+            printf("\n> ");
+            fflush(stdout);
+            int ln = hal_readline(line, (int)sizeof line);
+            if (ln < 0)
+                break; /* EOF */
+            if (ln == 0)
+                continue;
+            if (!strcmp(line, "/quit") || !strcmp(line, "/exit"))
+                break;
+            prompt = line;
+        }
+
+        /* Special command: run the fixed benchmark suite. */
+        if (prompt && !strcmp(prompt, "[[benchmark]]"))
+        {
+            llm_benchmark(&m, tk, hout);
+            if (!interactive)
+                break;
+            continue;
+        }
+
+        /* Reset the conversation if the KV cache would overflow. */
+        if (pos && pos + max_new + 256 > MAX_SEQ)
+        {
+            pos = 0;
+            printf("[context reset]\n");
+        }
+
+        /* Build this user turn + assistant header (BOS only on a fresh context). */
+        int n = 0;
+        if (pos == 0)
+            n = push(ids, n, cap, BOS);
+        n = push(ids, n, cap, SH);
+        {
+            int c = tok_encode(tk, "user", tmp, 1024);
+            for (int i = 0; i < c; i++)
+                n = push(ids, n, cap, tmp[i]);
+        }
+        n = push(ids, n, cap, EH);
+        {
+            int c = tok_encode(tk, "\n\n", tmp, 1024);
+            for (int i = 0; i < c; i++)
+                n = push(ids, n, cap, tmp[i]);
+        }
+        {
+            int c = tok_encode(tk, prompt, tmp, 1024);
+            for (int i = 0; i < c; i++)
+                n = push(ids, n, cap, tmp[i]);
+        }
+        n = push(ids, n, cap, EOT);
+        n = push(ids, n, cap, SH);
+        {
+            int c = tok_encode(tk, "assistant", tmp, 1024);
+            for (int i = 0; i < c; i++)
+                n = push(ids, n, cap, tmp[i]);
+        }
+        n = push(ids, n, cap, EH);
+        {
+            int c = tok_encode(tk, "\n\n", tmp, 1024);
+            for (int i = 0; i < c; i++)
+                n = push(ids, n, cap, tmp[i]);
+        }
+
+        struct timespec tg0;
+        clock_gettime(CLOCK_MONOTONIC, &tg0);
+
+        /* prefill */
+        int ok = 1;
+        for (int i = 0; i < n; i++)
+        {
+            next = llama_decode(&m, ids[i], pos++);
+            if (next < 0)
+            {
+                ok = 0;
+                break;
+            }
+        }
+        if (!ok)
         {
             fprintf(stderr, "decode failed\n");
-            return 1;
-        }
-    }
-
-    /* generate */
-    int gen = 0;
-    struct timespec tg0;
-    clock_gettime(CLOCK_MONOTONIC, &tg0); /* gen-only clock (comparable to GPUOS) */
-    while (gen < max_new && next != EOT && next != tok_special(tk, "<|end_of_text|>"))
-    {
-        int l;
-        const char *s = tok_decode(tk, next, &l);
-        fwrite(s, 1, l, stdout);
-        fflush(stdout);
-        next = llama_decode(&m, next, pos++);
-        if (next < 0)
             break;
-        gen++;
+        }
+
+        /* generate */
+        int gen = 0;
+        while (gen < max_new && next != EOT && next != EOTX)
+        {
+            int l;
+            const char *s = tok_decode(tk, next, &l);
+            fwrite(s, 1, l, stdout);
+            fflush(stdout);
+            next = llama_decode(&m, next, pos++);
+            if (next < 0)
+                break;
+            gen++;
+        }
+        if (next == EOT || next == EOTX)
+            (void)llama_decode(&m, next, pos++); /* close the assistant turn in KV */
+
+        struct timespec t1;
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        double gsec = (t1.tv_sec - tg0.tv_sec) + (t1.tv_nsec - tg0.tv_nsec) / 1e9;
+        printf("\n[%d tokens, %.0f tok/s]\n", gen, (gsec > 0 && gen) ? gen / gsec : 0);
+
+        if (!interactive)
+            break;
     }
-    struct timespec t1;
-    clock_gettime(CLOCK_MONOTONIC, &t1);
-    double sec = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
-    double gsec = (t1.tv_sec - tg0.tv_sec) + (t1.tv_nsec - tg0.tv_nsec) / 1e9;
-    printf("\n\n--- %d prompt + %d generated tokens in %.1fs (%.1f tok/s total); "
-           "gen-only %.0f tok/s ---\n",
-           n, gen, sec, (n + gen) / sec, (gsec > 0 && gen) ? gen / gsec : 0);
 
     llama_free(&m);
     nvchan_close(&ch);
