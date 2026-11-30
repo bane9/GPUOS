@@ -45,6 +45,10 @@ OBJS  := $(patsubst $(SRCDIR)/%.c,$(BUILDDIR)/%.o,$(SRCS)) \
 # compiled freestanding for ring-0 against the GPUOS HAL backend + libc shims. ----
 LLM     := llm
 NVSRC   := ../open-gpu-kernel-modules
+
+# LLM boot image inputs (fetch with ./setup.sh). GGUF is overridable.
+GGUF    ?= models/Llama-3.2-1B-Instruct-F16.gguf
+CUBIN   := $(LLM)/kernels/llama.cubin
 GCCINC  := $(shell gcc -print-file-name=include)
 ENGINE_SRCS := $(LLM)/nv/nvhal_gpuos.c $(LLM)/nv/nvrm.c $(LLM)/nv/nvmem.c \
                $(LLM)/nv/nvchan.c $(LLM)/nv/nvcompute.c $(LLM)/nv/nvelf.c \
@@ -104,6 +108,29 @@ $(BUILDDIR)/$(NAME).img: $(BUILDDIR)/BOOTX64.EFI
 	mmd   -i $@ ::/EFI/BOOT
 	mcopy -i $@ $< ::/EFI/BOOT/BOOTX64.EFI
 	@echo "Built $@"
+
+# ---- Bootable LLM image: EFI app + GGUF weights + cubin at the FAT root, read
+# at runtime by gpuos_read_file(). `make llm-img`, then dd build/gpuos_llm.img to
+# a USB (or boot in QEMU). Needs the model + driver fetched first (./setup.sh).
+.PHONY: llm-img
+llm-img: $(BUILDDIR)/$(NAME)_llm.img
+
+$(CUBIN):
+	$(MAKE) -C $(LLM) kernels/llama.cubin
+
+$(GGUF):
+	@echo "Missing model '$(GGUF)'. Run ./setup.sh to fetch it, or pass GGUF=<path>." >&2; exit 1
+
+$(BUILDDIR)/$(NAME)_llm.img: $(BUILDDIR)/BOOTX64.EFI $(GGUF) $(CUBIN)
+	@sz=$$(( $$(stat -c%s "$(GGUF)")/1048576 + $$(stat -c%s $(BUILDDIR)/BOOTX64.EFI)/1048576 + 256 )); \
+	echo "Creating $@ ($$sz MiB)"; \
+	dd if=/dev/zero of=$@ bs=1M count=$$sz status=none; \
+	mkfs.vfat -F 32 $@ >/dev/null; \
+	mmd -i $@ ::/EFI ::/EFI/BOOT; \
+	mcopy -i $@ $(BUILDDIR)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI; \
+	mcopy -i $@ "$(GGUF)" "::/Llama-3.2-1B-Instruct-F16.gguf"; \
+	mcopy -i $@ $(CUBIN) ::/llama.cubin; \
+	echo "Built $@ (EFI + GGUF + cubin)"
 
 # QEMU serial wiring:
 #   COM1 (-serial null)  -> OVMF's own noisy firmware console, discarded

@@ -16,3 +16,6 @@
 # Temp
 *.md
 firmware/
+
+# Model weights (fetched by setup.sh)
+/models/
