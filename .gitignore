@@ -1,5 +1,5 @@
-# Build output
-/build/
+# Build output (root and per-component: driver/build, llm/build, ...)
+build/
 
 # Compiled EFI / object artifacts
 *.o

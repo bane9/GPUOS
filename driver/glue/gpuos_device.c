@@ -330,12 +330,18 @@ int gpuos_gpu_init_adapter(nvidia_stack_t *sp, unsigned char bus, unsigned char 
         extern void gpuos_rm_register_gpu(nvidia_stack_t *, nv_state_t *);
         extern int gpuos_rm_selftest(void);
         extern int gpuos_run_llm(void);
+        /* Quake image links gpuos_quake.o (make APP=quake), which defines this;
+         * the default LLM image does not, so the weak ref is NULL and the LLM
+         * runs. The GPU console framebuffer + input HAL are up either way. */
+        extern int gpuos_run_quake(void) __attribute__((weak));
         gpuos_rm_register_gpu(sp, nv);
         gpuos_rm_selftest();
         /* Run real GPU compute through the backend-agnostic engine (channel +
-         * QMD + doorbell + RM-managed memory). Blocks at the CPU-mapping step
-         * until gpuos_rm_map is wired (Phase 2b); fails gracefully until then. */
-        gpuos_run_llm();
+         * QMD + doorbell + RM-managed memory), or Quake 2 on the framebuffer. */
+        if (gpuos_run_quake)
+            gpuos_run_quake();
+        else
+            gpuos_run_llm();
     }
     return 0;
 }
