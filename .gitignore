@@ -13,8 +13,7 @@
 *~
 .DS_Store
 
-# Temp
-*.md
+# GSP firmware files
 firmware/
 
 # Model weights (fetched by setup.sh)
