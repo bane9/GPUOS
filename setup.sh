@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
-# GPUOS dependency bootstrap: fetch the pinned NVIDIA open-GPU kernel source and
-# the GGUF model weights, and sanity-check the build tools. After this, run:
-#   make            # EFI app only
-#   make llm-img    # bootable image with weights (build/gpuos_llm.img)
+# GPUOS dependency bootstrap: fetch the pinned NVIDIA open-GPU kernel source, the
+# Quake 2 port repo, and the GGUF model weights, and sanity-check the build tools.
+# newlib is vendored in-repo (third_party/newlib), so it is not fetched here. Run:
+#   make                        # EFI app only
+#   make llm-img                # bootable LLM image (build/gpuos_llm.img)
+#   make APP=quake-gl quake-gl-img  # bootable GL-Quake image (needs baseq2 paks)
 set -euo pipefail
 
 NV_VER=620.73.04                              # must match the RM version GPUOS ports
 NV_DIR=../open-gpu-kernel-modules             # sibling of this repo (Makefile: NVSRC)
 NV_URL=https://github.com/NVIDIA/open-gpu-kernel-modules
+
+QUAKE_DIR=../quake2generic                     # sibling of this repo (Makefile: QUAKE_DIR)
+QUAKE_URL=https://github.com/bane9/quake2generic-gpuos  # Quake 2 + the GPUOS GL port
 
 GGUF_DST=models/Llama-3.2-1B-Instruct-F16.gguf  # name must match GGUF_NAME in gpuos_llm.c
 # Ungated f16 GGUF (bartowski). If this 404s, grab the exact filename from the HF page:
@@ -40,6 +45,17 @@ else
 fi
 
 echo
+echo "== Quake 2 (quake2generic-gpuos) =="
+if [ -d "$QUAKE_DIR/.git" ]; then
+    echo "  present at $QUAKE_DIR"
+else
+    echo "  cloning $QUAKE_URL ..."
+    git clone --depth 1 "$QUAKE_URL" "$QUAKE_DIR"
+fi
+echo "  note: baseq2/*.pak (game data) must be placed in $QUAKE_DIR/build/baseq2/ for"
+echo "        the Quake image targets (copyrighted; not fetched)."
+
+echo
 echo "== GGUF model weights =="
 mkdir -p models
 if [ -f "$GGUF_DST" ]; then
@@ -59,5 +75,6 @@ fi
 
 echo
 echo "Setup complete. Next:"
-echo "  make            # build the EFI app"
-echo "  make llm-img    # build build/gpuos_llm.img (EFI + weights + cubin)"
+echo "  make                            # build the EFI app"
+echo "  make llm-img                    # build build/gpuos_llm.img (EFI + weights + cubin)"
+echo "  make APP=quake-gl quake-gl-img  # build build/gpuos_quake_gl.img (needs baseq2 paks)"

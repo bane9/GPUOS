@@ -93,6 +93,19 @@ void *nvhal_alloc(uint64_t size)
     return m == MAP_FAILED ? NULL : m;
 }
 
+void *nvhal_phys_to_virt(uint64_t phys)
+{
+    return (void *)(uintptr_t)phys; /* unused on host (no sysmem present path) */
+}
+
+int nvhal_alloc_console(uint32_t hClient, uint32_t hDevice, uint32_t *phMem)
+{
+    (void)hClient;
+    (void)hDevice;
+    (void)phMem;
+    return -1; /* no privileged internal RMAPI on the host user path */
+}
+
 void nvhal_free(void *addr, uint64_t size)
 {
     if (addr)

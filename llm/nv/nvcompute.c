@@ -136,18 +136,32 @@ int nvcompute_init(nvchan_t *ch, nvcompute_t *cc)
     if (!cc->gpcs || !cc->tpc_per_gpc || !cc->sm_per_tpc || !cc->warps_per_sm)
         return -1;
 
-    if (nvmem_alloc(cc->rm, 0x1000, 1, &cc->sem) != 0)
+    /* Completion semaphore in COHERENT SYSMEM (WB, GPU-snooped): wait_sem spins on
+     * cc->sem.cpu for the whole GPU window. In VRAM that CPU read goes over BAR1 and
+     * is uncached (WC reads don't cache) -> a PCIe round-trip every spin iteration.
+     * In sysmem the GPU's RELEASE0 write lands coherently and the CPU spins on an
+     * L1-cached line -> zero PCIe reads until completion. Fall back to VRAM if the
+     * sysmem path is unavailable (e.g. the host harness, whose sysmem alloc fails). */
+    if (nvmem_alloc_sysmem(cc->rm, 0x1000, &cc->sem) != 0 &&
+        nvmem_alloc(cc->rm, 0x1000, 1, &cc->sem) != 0)
         return -2;
-    if (nvmem_alloc(cc->rm, 0x40000, 1, &cc->pb) != 0)
-        return -3;
     *(volatile uint32_t *)cc->sem.cpu = 0;
 
-    /* QMD ring: one slot per in-flight launch so batched launches don't clobber
-     * each other's QMDs before the GPU reads them. */
+    /* QMD ring + pushbuffer are DOUBLE-BUFFERED so the GPU can read frame N's ring/pb
+     * while the CPU builds frame N+1 into the other buffer (pipelined async submit). */
     cc->qmd_slot_sz = 0x400; /* QMD(0x100) + cbank0 driver region + args */
     cc->qmd_slots = 1024;
-    if (nvmem_alloc(cc->rm, (uint64_t)cc->qmd_slot_sz * cc->qmd_slots, 1, &cc->qmd_ring) != 0)
-        return -4;
+    for (int b = 0; b < 2; b++)
+    {
+        if (nvmem_alloc(cc->rm, 0x40000, 1, &cc->pb_b[b]) != 0)
+            return -3;
+        if (nvmem_alloc(cc->rm, (uint64_t)cc->qmd_slot_sz * cc->qmd_slots, 1, &cc->qmd_ring_b[b]) !=
+            0)
+            return -4;
+    }
+    cc->cur_buf = 0;
+    cc->pb = cc->pb_b[0];
+    cc->qmd_ring = cc->qmd_ring_b[0];
     cc->qmd_shadow = (uint8_t *)malloc((uint64_t)cc->qmd_slot_sz * cc->qmd_slots);
     if (!cc->qmd_shadow)
         return -5;
@@ -407,9 +421,9 @@ static int wait_sem(nvcompute_t *cc, uint32_t want)
     return 0;
 }
 
-/* Close out the current QMD chain: the last QMD releases a completion semaphore,
- * then submit (dispatches only the head QMD) and wait once for the whole chain. */
-static int flush_pb(nvcompute_t *cc)
+/* Close out the current QMD chain (last QMD releases the completion semaphore) and
+ * submit it. Does NOT wait. Returns the released sem value, or 0 if nothing to flush. */
+static uint32_t flush_pb_submit(nvcompute_t *cc)
 {
     if (!cc->chain_prev)
         return 0;
@@ -423,16 +437,53 @@ static int flush_pb(nvcompute_t *cc)
     qmd_set(last, QMD_RELEASE0_PAYLOAD64B, 1);
     qmd_set(last, QMD_RELEASE0_ENABLE, 1);
 
-    /* Bulk-copy the DRAM-built QMD chain into the VRAM ring, then drain the WC
+    /* Bulk-copy the DRAM-built QMD chain into the active VRAM ring, then drain the WC
      * write buffers so the GPU sees it before we submit. */
     memcpy((void *)cc->qmd_ring.cpu, cc->qmd_shadow, (uint64_t)cc->next_slot * cc->qmd_slot_sz);
     __sync_synchronize();
     nvchan_submit(cc->ch, cc->pb.gpu_va, cc->pb_n);
-    int r = wait_sem(cc, want);
     cc->pb_n = 0;
     cc->next_slot = 0;
     cc->batch_setup = 0;
     cc->chain_prev = 0;
+    return want;
+}
+
+/* Submit the current chain and wait for it (synchronous flush). */
+static int flush_pb(nvcompute_t *cc)
+{
+    uint32_t want = flush_pb_submit(cc);
+    if (!want)
+        return 0;
+    return wait_sem(cc, want);
+}
+
+/* Submit the current batch without waiting, then switch to the other command buffer
+ * so the next frame's build doesn't clobber the one the GPU is now reading. */
+int nvcompute_flush_async(nvcompute_t *cc)
+{
+    uint32_t want = flush_pb_submit(cc);
+    if (want)
+    {
+        cc->pending = 1;
+        cc->pending_want = want;
+    }
+    cc->cur_buf ^= 1;
+    cc->qmd_ring = cc->qmd_ring_b[cc->cur_buf];
+    cc->pb = cc->pb_b[cc->cur_buf];
+    cc->batching = 0;
+    return 0;
+}
+
+/* Block until the previously async-submitted batch completes. */
+int nvcompute_sync(nvcompute_t *cc)
+{
+    int r = 0;
+    if (cc->pending)
+    {
+        r = wait_sem(cc, cc->pending_want);
+        cc->pending = 0;
+    }
     return r;
 }
 
@@ -528,9 +579,14 @@ void nvcompute_free(nvcompute_t *cc)
         nvmem_free(cc->rm, &cc->lmem);
     if (cc->sem.gpu_va)
         nvmem_free(cc->rm, &cc->sem);
-    if (cc->pb.gpu_va)
-        nvmem_free(cc->rm, &cc->pb);
-    if (cc->qmd_ring.gpu_va)
-        nvmem_free(cc->rm, &cc->qmd_ring);
+    for (int b = 0; b < 2; b++)
+    {
+        if (cc->pb_b[b].gpu_va)
+            nvmem_free(cc->rm, &cc->pb_b[b]);
+        if (cc->qmd_ring_b[b].gpu_va)
+            nvmem_free(cc->rm, &cc->qmd_ring_b[b]);
+    }
+    if (cc->qmd_shadow)
+        free(cc->qmd_shadow);
     memset(cc, 0, sizeof *cc);
 }

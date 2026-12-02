@@ -154,6 +154,15 @@ void gpuos_flush_log(void)
     g_flushing = 0;
 }
 
+/* Cold-reboot the machine (EFI runtime ResetSystem). Used by the benchmark to return
+ * control automatically when a bare-metal run finishes, instead of hanging on a blank
+ * screen. If the USB was one-time-selected (boot menu), the reboot returns to the
+ * default OS. */
+void gpuos_reboot(void)
+{
+    uefi_call_wrapper(ST->RuntimeServices->ResetSystem, 4, EfiResetCold, EFI_SUCCESS, 0, NULL);
+}
+
 /* Read a whole file from the boot volume (the ESP this image was loaded from)
  * into a Boot Services buffer. `name` is ASCII (converted to CHAR16). Returns 0
  * on success with *out_buf/*out_size set; caller owns the buffer. Reads in 16MB
@@ -388,6 +397,80 @@ gpuos_u64 gpuos_time_ns(void)
     /* ns = (now - base) * 1e9 / hz ; split to limit overflow */
     return ((now - tsc_base) / tsc_hz) * 1000000000ULL +
            (((now - tsc_base) % tsc_hz) * 1000000000ULL) / tsc_hz;
+}
+
+/* --- CPU frequency: effective-clock readout + boost (AMD Zen CPPC/CPB) --------
+ * MPERF (0xE7) ticks at the P0/nominal reference rate (== TSC rate on AMD); APERF
+ * (0xE8) ticks at the real core clock. effective MHz = nominal_MHz * dAPERF/dMPERF.
+ * These run on whatever core calls them -> call from the BSP (glrast/RM core). */
+static inline UINT64 rdmsr(UINT32 m)
+{
+    UINT32 lo, hi;
+    __asm__ __volatile__("rdmsr" : "=a"(lo), "=d"(hi) : "c"(m));
+    return ((UINT64)hi << 32) | lo;
+}
+static inline void wrmsr(UINT32 m, UINT64 v)
+{
+    __asm__ __volatile__("wrmsr" ::"c"(m), "a"((UINT32)v), "d"((UINT32)(v >> 32)));
+}
+/* Running under a hypervisor? CPUID.1:ECX[31]. CPPC/HWCR writes and APERF/MPERF
+ * reads can #GP in a guest, and frequency is host-governed there anyway, so the
+ * MSR paths below are bare-metal only. */
+static int under_hypervisor(void)
+{
+    UINT32 a, b, c, d;
+    __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+    return (c >> 31) & 1;
+}
+static UINT64 g_aperf0, g_mperf0;
+void gpuos_freq_mark(void)
+{
+    if (under_hypervisor())
+        return;
+    g_aperf0 = rdmsr(0xE8);
+    g_mperf0 = rdmsr(0xE7);
+}
+unsigned gpuos_freq_mhz(void)
+{
+    if (under_hypervisor())
+        return 0; /* host-governed; not measurable from the guest */
+    UINT64 da = rdmsr(0xE8) - g_aperf0, dm = rdmsr(0xE7) - g_mperf0;
+    if (dm == 0)
+        return 0;
+    if (tsc_hz == 0)
+        calibrate_tsc();
+    return (unsigned)((tsc_hz / 1000000ULL) * da / dm);
+}
+/* Request maximum sustained performance (boost) on the current core: clear CpbDis
+ * (HWCR[25]) to allow CPB, enable CPPC, and pin the CPPC request to the highest
+ * reported performance level. AMD PPR MSRs. */
+void gpuos_cpu_boost(void)
+{
+    extern int nv_printf(unsigned int, const char *, ...);
+    if (under_hypervisor())
+    {
+        nv_printf(0, "[boost] under hypervisor: CPU freq is host-governed, skipping\n");
+        return;
+    }
+    UINT64 hwcr = rdmsr(0xC0010015);
+    if (hwcr & (1ULL << 25))
+    {
+        hwcr &= ~(1ULL << 25); /* CpbDis=0 -> Core Performance Boost enabled */
+        wrmsr(0xC0010015, hwcr);
+    }
+    wrmsr(0xC00102B1, 1);            /* MSR_AMD_CPPC_ENABLE = 1 */
+    UINT64 cap1 = rdmsr(0xC00102B0); /* MSR_AMD_CPPC_CAP1 */
+    UINT32 highest = (UINT32)((cap1 >> 24) & 0xFF);
+    UINT32 nominal = (UINT32)((cap1 >> 16) & 0xFF);
+    if (!highest)
+        highest = 0xFF;
+    if (!nominal)
+        nominal = highest;
+    /* CPPC_REQ: [7:0]MaxPerf [15:8]MinPerf [23:16]DesiredPerf [31:24]EPP(0=perf) */
+    UINT64 req = (UINT64)highest | ((UINT64)nominal << 8) | ((UINT64)highest << 16);
+    wrmsr(0xC00102B3, req); /* MSR_AMD_CPPC_REQ */
+    nv_printf(0, "[boost] CPB on; CPPC highest=%u nominal=%u req=0x%llx\n", highest, nominal,
+              (unsigned long long)req);
 }
 
 void gpuos_stall_us(gpuos_u64 us)

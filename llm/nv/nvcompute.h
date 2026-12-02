@@ -28,11 +28,19 @@ typedef struct
     int batch_setup;      /* per-batch shader-local-mem preamble emitted */
     void *chain_prev;     /* CPU ptr to the previous QMD in the chain (NULL = none) */
     uint32_t pb_n;        /* dword write cursor into pb during a batch */
-    nvbuf_t qmd_ring;     /* ring of QMD slots (one per in-flight launch) */
+    nvbuf_t qmd_ring;     /* ring of QMD slots (one per in-flight launch) - active buffer */
     uint32_t qmd_slot_sz; /* bytes per slot */
     uint32_t qmd_slots;   /* number of slots */
-    uint8_t *qmd_shadow;  /* cached DRAM staging for QMD ring */
+    uint8_t *qmd_shadow;  /* cached DRAM staging for QMD ring (single: freed after memcpy) */
     uint32_t next_slot;   /* next free slot in the current batch */
+
+    /* Double-buffered command ring for pipelined (async) submission: the GPU reads
+     * ring/pb for frame N while the CPU builds frame N+1 into the other buffer. */
+    nvbuf_t qmd_ring_b[2];
+    nvbuf_t pb_b[2];
+    int cur_buf;           /* which of the two the active qmd_ring/pb point at */
+    int pending;           /* an async-submitted batch is in flight */
+    uint32_t pending_want; /* sem value that batch releases */
 } nvcompute_t;
 
 /* A loaded, launch-ready kernel. */
@@ -59,6 +67,13 @@ int nvcompute_read_clock(nvcompute_t *cc, uint32_t *gpc_mhz, uint32_t *dram_mhz)
  * submits + waits and returns 0 on success, <0 on timeout. */
 int nvcompute_begin(nvcompute_t *cc);
 int nvcompute_end(nvcompute_t *cc);
+
+/* Pipelined submission: submit the current batch WITHOUT waiting (GPU runs it while
+ * the CPU builds the next frame into the other buffer), then switch buffers. Call
+ * nvcompute_sync() to block on the previously async-submitted batch (e.g. before
+ * reusing its buffer). Returns 0 on success. */
+int nvcompute_flush_async(nvcompute_t *cc);
+int nvcompute_sync(nvcompute_t *cc);
 
 /* Load a kernel from a cubin. 0 on success. */
 int nvprog_load(nvcompute_t *cc, const uint8_t *cubin, size_t len, const char *kernel, nvprog_t *p);

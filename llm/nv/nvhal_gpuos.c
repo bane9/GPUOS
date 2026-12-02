@@ -76,6 +76,18 @@ void *nvhal_alloc(uint64_t size)
 {
     return gpuos_alloc((unsigned long)size);
 }
+
+extern void *gpuos_phys_to_virt(unsigned long long pa);
+void *nvhal_phys_to_virt(uint64_t phys)
+{
+    return gpuos_phys_to_virt(phys);
+}
+
+extern int gpuos_rm_alloc_console(uint32_t hClient, uint32_t hDevice, uint32_t *phMem);
+int nvhal_alloc_console(uint32_t hClient, uint32_t hDevice, uint32_t *phMem)
+{
+    return gpuos_rm_alloc_console(hClient, hDevice, phMem);
+}
 void nvhal_free(void *addr, uint64_t size)
 {
     (void)size;

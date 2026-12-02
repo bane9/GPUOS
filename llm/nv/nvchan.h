@@ -47,6 +47,11 @@ typedef struct
 
 /* Build and schedule the channel. 0 on success; <0 step code, rm->last_status set. */
 int nvchan_open(nvrm_t *rm, nvchan_t *ch);
+/* As nvchan_open, but allocate `gr_class` as the channel's graphics-engine object
+ * (stored in ch->compute) BEFORE the group is scheduled — objects can't be added
+ * once the channel is running. Pass ADA_COMPUTE_A for compute, ADA_A (0xC997) for
+ * 3D, or 0 for none. nvchan_open uses ADA_COMPUTE_A. */
+int nvchan_open_cls(nvrm_t *rm, nvchan_t *ch, uint32_t gr_class);
 void nvchan_close(nvchan_t *ch);
 
 /* Queue one pushbuffer (GPU VA, length in dwords) and ring the doorbell. */

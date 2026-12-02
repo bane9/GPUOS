@@ -208,6 +208,15 @@ int gpuos_gpu_init_adapter(nvidia_stack_t *sp, unsigned char bus, unsigned char 
     nv->fb = &nv->bars[NV_GPU_BAR_INDEX_FB];
     os_pci_write_word(h, 0x04, (NvU16)(cmd | 0x6));
 
+    /* Publish the FB (BAR1) base + size so the GL backend can turn a console-FB
+     * CPU/BAR1 address into an FB-relative VRAM offset and map the scanout into a
+     * GPU VA (GPU-side present, no CPU blit). */
+    {
+        extern void gpuos_gpu_set_fb_bar1(unsigned long long base, unsigned long long size);
+        gpuos_gpu_set_fb_bar1(nv->bars[NV_GPU_BAR_INDEX_FB].cpu_address,
+                              nv->bars[NV_GPU_BAR_INDEX_FB].size);
+    }
+
     /* OVMF only identity-maps low memory, so the high 64-bit BARs (FB aperture at
      * ~56 TiB, IMEM) are unmapped — add identity mappings so the CPU can reach
      * VRAM. FB (BAR1) is mapped Write-Combining: it carries the QMD ring, push

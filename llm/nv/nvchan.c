@@ -48,6 +48,11 @@ static void *map_cpu(nvrm_t *rm, uint32_t hDevice, uint32_t hMemory, uint64_t le
 
 int nvchan_open(nvrm_t *rm, nvchan_t *ch)
 {
+    return nvchan_open_cls(rm, ch, ADA_COMPUTE_A);
+}
+
+int nvchan_open_cls(nvrm_t *rm, nvchan_t *ch, uint32_t gr_class)
+{
     int st;
     memset(ch, 0, sizeof *ch);
     ch->rm = rm;
@@ -95,12 +100,17 @@ int nvchan_open(nvrm_t *rm, nvchan_t *ch)
         }
     }
 
-    /* Context share bound to our externally-owned vaspace. */
+    /* Context share bound to our externally-owned vaspace. 3D objects must run in
+     * the SYNC subcontext (VEID 0, the graphics pipe); compute uses ASYNC. A 3D
+     * object alloc under an ASYNC subcontext is rejected by GSP (INVALID_OBJECT).
+     * gr_class low byte 0x97 == a 3D class. */
+    int is_3d = (gr_class & 0xff) == 0x97;
     {
         NV_CTXSHARE_ALLOCATION_PARAMETERS cs;
         memset(&cs, 0, sizeof cs);
         cs.hVASpace = rm->vaspace;
-        cs.flags = NV_CTXSHARE_ALLOCATION_FLAGS_SUBCONTEXT_ASYNC;
+        cs.flags = is_3d ? NV_CTXSHARE_ALLOCATION_FLAGS_SUBCONTEXT_SYNC
+                         : NV_CTXSHARE_ALLOCATION_FLAGS_SUBCONTEXT_ASYNC;
         ch->ctxshare =
             nvrm_alloc(rm, ch->channel_group, FERMI_CONTEXT_SHARE_A, &cs, sizeof cs, &st);
         if (!ch->ctxshare)
@@ -130,12 +140,26 @@ int nvchan_open(nvrm_t *rm, nvchan_t *ch)
         }
     }
 
-    /* Compute object on the channel. */
-    ch->compute = nvrm_alloc(rm, ch->gpfifo, ADA_COMPUTE_A, 0, 0, &st);
-    if (!ch->compute)
+    /* Graphics-engine object (compute ADA_COMPUTE_A or 3D ADA_A) on the channel,
+     * allocated BEFORE the schedule below — objects can't be added to a running
+     * channel (RM returns INVALID_OBJECT). Stored in ch->compute regardless. */
+    if (gr_class)
     {
-        rm->last_status = st;
-        return -8;
+        /* Compute allocs with NULL params (unchanged); 3D passes
+         * NV_GR_ALLOCATION_PARAMETERS (nvos.h) though the real gate was the SYNC
+         * subcontext above. Keeping the compute path identical avoids perturbing
+         * the LLM. */
+        struct
+        {
+            uint32_t version, flags, size, caps;
+        } grp = {0x2, 0, sizeof(grp), 0};
+        ch->compute = is_3d ? nvrm_alloc(rm, ch->gpfifo, gr_class, &grp, sizeof grp, &st)
+                            : nvrm_alloc(rm, ch->gpfifo, gr_class, 0, 0, &st);
+        if (!ch->compute)
+        {
+            rm->last_status = st;
+            return -8;
+        }
     }
 
     /* No UVM_REGISTER_CHANNEL: with an RM-managed vaspace, RM owns the channel's

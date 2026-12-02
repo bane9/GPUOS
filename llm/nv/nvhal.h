@@ -58,6 +58,17 @@ void nvhal_munmap(void *addr, uint64_t size);
 void *nvhal_alloc(uint64_t size);
 void nvhal_free(void *addr, uint64_t size);
 
+/* Translate a system-memory physical address to a CPU-usable pointer. GPUOS maps
+ * RAM identity (or via its page tables); used to reach RM-allocated sysmem (whose
+ * pages are plain RAM) without an RM CPU mapping. Host: not used (identity stub). */
+void *nvhal_phys_to_virt(uint64_t phys);
+
+/* Allocate the reserved console/scanout surface into (hClient,hDevice), returning
+ * its memory handle in *phMem. That class needs kernel privilege, unavailable on
+ * the user escape path, so the GPUOS backend routes it through the internal RMAPI.
+ * Returns 0 on success. Host: unsupported (no privileged internal API). */
+int nvhal_alloc_console(uint32_t hClient, uint32_t hDevice, uint32_t *phMem);
+
 /* Backend fd/token for this device, as embedded in escapes that cross-reference
  * another open (e.g. NV_ESC_REGISTER_FD's ctl_fd, UVM's rmCtrlFd). On host this
  * is the real OS fd; on GPUOS it's a token the backend maps back to the handle. */

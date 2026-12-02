@@ -193,6 +193,36 @@ int gpuos_gfx_get_fb(uint64_t *phys, uint32_t *w, uint32_t *h, uint32_t *depth,
     return 1;
 }
 
+/* FB (BAR1) aperture base/size, published by the driver once BARs are probed.
+ * The console framebuffer's CPU address lives inside this window, so its VRAM
+ * (FB-relative) offset is gop_phys - fb_bar1_base. */
+static uint64_t g_fb_bar1_base, g_fb_bar1_size;
+void gpuos_gpu_set_fb_bar1(unsigned long long base, unsigned long long size)
+{
+    g_fb_bar1_base = base;
+    g_fb_bar1_size = size;
+}
+
+/* Resolve the scanout framebuffer's FB-relative VRAM offset (+ pitch/dims) so the
+ * GL backend can map it into a GPU VA and present on the GPU. Returns 1 on
+ * success, 0 if the FB isn't up or the console FB isn't inside the BAR1 window. */
+int gpuos_gfx_scanout_offset(uint64_t *fb_offset, uint32_t *pitch_bytes, uint32_t *w, uint32_t *h)
+{
+    if (!G.ok || !g_fb_bar1_base || !G.gop_phys)
+        return 0;
+    if (G.gop_phys < g_fb_bar1_base || (G.gop_phys - g_fb_bar1_base) >= g_fb_bar1_size)
+        return 0; /* console FB is not in the FB BAR (e.g. OVMF low-mem GOP) */
+    if (fb_offset)
+        *fb_offset = G.gop_phys - g_fb_bar1_base;
+    if (pitch_bytes)
+        *pitch_bytes = G.gop_pitch_bytes;
+    if (w)
+        *w = G.gop_w;
+    if (h)
+        *h = G.gop_h;
+    return 1;
+}
+
 void gpuos_gfx_set_fb(volatile void *base, uint32_t w, uint32_t h, uint32_t pitch_px)
 {
     if (!G.ok)

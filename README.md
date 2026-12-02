@@ -54,8 +54,47 @@ runtime. Neither lives in this repo. Fetch both with:
 
 This clones `NVIDIA/open-gpu-kernel-modules` pinned to 620.73.04 into
 `../open-gpu-kernel-modules` (a sibling of this repo, which is where the Makefile
-expects it), and downloads the Llama-3.2-1B-Instruct F16 GGUF into `models/`. It
-also reports any missing build tools.
+expects it), clones the Quake 2 port (`quake2generic-gpuos`) into `../quake2generic`,
+and downloads the Llama-3.2-1B-Instruct F16 GGUF into `models/`. It also reports any
+missing build tools. (newlib is vendored in `third_party/newlib`, so it is not
+fetched.)
+
+### GSP firmware
+
+The GPU is brought up through NVIDIA's GSP, so the build embeds the GSP-RM firmware
+(via `src/gpuos_firmware.S` `.incbin`). These blobs are large and are **NVIDIA's
+proprietary firmware, not part of this project**, so they are git-ignored and you
+provide them yourself from an NVIDIA driver. They **must match the ported RM version,
+620.73.04** (the same version `setup.sh` pins).
+
+Drop both files here:
+
+```
+firmware/gsp_ga10x.bin      # 18278552 bytes
+firmware/ucodes_ga10x.bin   # 56128512 bytes
+```
+
+Get them one of two ways:
+
+- **From an installed 620.73.04 driver** (simplest if it's already on the machine):
+
+  ```
+  cp /lib/firmware/nvidia/620.73.04/gsp_ga10x.bin    firmware/
+  cp /lib/firmware/nvidia/620.73.04/ucodes_ga10x.bin firmware/
+  ```
+
+- **From the official installer** (no install needed, just extract):
+
+  ```
+  sh NVIDIA-Linux-x86_64-620.73.04.run -x          # extracts to NVIDIA-Linux-x86_64-620.73.04/
+  cp NVIDIA-Linux-x86_64-620.73.04/firmware/gsp_ga10x.bin    firmware/
+  cp NVIDIA-Linux-x86_64-620.73.04/firmware/ucodes_ga10x.bin firmware/
+  ```
+
+Without these files the build fails at the `.incbin` step; with a mismatched version
+the GPU bring-up (`gpuos_driver_bringup`) fails at runtime. `ga10x` is the Ada
+(AD10x) family image used by the RTX 40-series; other families (e.g. `tu10x` for
+Turing) would need the matching blobs and a code change.
 
 ### Build
 

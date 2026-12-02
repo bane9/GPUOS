@@ -23,7 +23,7 @@ LDSCRIPT    := $(EFILIB)/elf_x86_64_efi.lds
 OVMF_CODE   := /usr/share/OVMF/OVMF_CODE_4M.fd
 OVMF_VARS   := /usr/share/OVMF/OVMF_VARS_4M.fd
 
-CFLAGS  := -I$(EFIINC) -I$(EFIINC)/$(ARCH) -fpic -ffreestanding \
+CFLAGS  := -I$(EFIINC) -I$(EFIINC)/$(ARCH) -Ofast -fpic -ffreestanding \
            -fno-stack-protector -fno-stack-check -fshort-wchar \
            -mno-red-zone -maccumulate-outgoing-args -Wall -Wextra \
            -DEFI_FUNCTION_WRAPPER
@@ -55,9 +55,10 @@ GCCINC  := $(shell gcc -print-file-name=include)
 LIBGCC  := $(shell gcc -print-libgcc-file-name)
 
 # newlib is the platform C library (headers + libc.a/libm.a built -fPIC for the
-# shared EFI link). Fetch/build via ../newlib (see setup). Replaces engine_libc.
-NEWLIB_INC ?= ../newlib/newlib/libc/include
-NLLIB      ?= ../newlib/build-uefi/x86_64-none-elf/newlib
+# shared EFI link). VENDORED into this repo (third_party/newlib) so GPUOS is self-
+# contained; override to a ../newlib source tree only if rebuilding newlib itself.
+NEWLIB_INC ?= third_party/newlib/include
+NLLIB      ?= third_party/newlib/lib
 
 # ---- App selection: which engine runs after RM init (default: the LLM). ------
 # `make APP=quake ...` links Quake 2 (quake2.o from ../quake2generic) + its
@@ -65,10 +66,17 @@ NLLIB      ?= ../newlib/build-uefi/x86_64-none-elf/newlib
 APP        ?= llm
 QUAKE_DIR  ?= ../quake2generic
 QUAKE_OBJ  := $(QUAKE_DIR)/build/uefi/quake2.o
+QUAKE_GL_OBJ := $(QUAKE_DIR)/build/uefi/quake2-gl.o
 QUAKE_PAKS := $(wildcard $(QUAKE_DIR)/build/baseq2/*.pak)
+RASTER_CUBIN := $(LLM)/kernels/raster.cubin
 
 ifeq ($(APP),quake)
 APP_OBJS := $(QUAKE_OBJ) $(BUILDDIR)/gpuos_quake.o
+else ifeq ($(APP),quake-gl)
+# GL Quake: ref_gl through the GPUOS compute rasterizer (glrast). Reuses the same
+# launcher (gpuos_quake.o -> quake2_main); quake2-gl.o supplies quake2_main + the
+# ref_gl renderer + glrast. The nv runtime comes from ENGINE_OBJS.
+APP_OBJS := $(QUAKE_GL_OBJ) $(BUILDDIR)/gpuos_quake.o
 else
 APP_OBJS :=
 endif
@@ -78,7 +86,7 @@ ENGINE_SRCS := $(LLM)/nv/nvhal_gpuos.c $(LLM)/nv/nvrm.c $(LLM)/nv/nvmem.c \
                $(LLM)/gguf.c $(LLM)/tokenizer.c $(LLM)/forward.c $(LLM)/benchmark.c \
                $(LLM)/gpuos/newlib_glue.c $(LLM)/gpuos/gpuos_engine_test.c $(LLM)/gpuos/gpuos_llm.c
 ENGINE_OBJS := $(patsubst $(LLM)/%.c,$(BUILDDIR)/llm/%.o,$(ENGINE_SRCS))
-ENGINE_CFLAGS := -ffreestanding -fno-stack-protector -mno-red-zone -fpic -DGPUOS_RING0 -O2 \
+ENGINE_CFLAGS := -ffreestanding -fno-stack-protector -mno-red-zone -fpic -DGPUOS_RING0 -Ofast \
   -D_POSIX_C_SOURCE=200809L -D_POSIX_TIMERS -D_POSIX_MONOTONIC_CLOCK \
   -nostdinc -isystem $(GCCINC) -isystem $(NEWLIB_INC) -I $(LLM)/nv -I $(LLM) \
   -I $(NVSRC)/src/common/sdk/nvidia/inc -I $(NVSRC)/src/common/sdk/nvidia/inc/hw \
@@ -116,10 +124,20 @@ $(BUILDDIR)/$(NAME).so: $(OBJS) $(ENGINE_OBJS) $(APP_OBJS) $(DRIVER)
 	ld $(LDFLAGS) $(OBJS) $(ENGINE_OBJS) $(APP_OBJS) $(DRIVER) -o $@ $(LIBS)
 
 # Quake relocatable object: delegate to the quake2generic UEFI build. Always
-# rebuilt (its Makefile decides what actually recompiles).
+# rebuilt (its Makefile decides what actually recompiles). GPUOS injects its vendored
+# newlib (abs paths) so the quake repo needs no newlib of its own.
+QUAKE_NL := NEWLIB=$(abspath $(NEWLIB_INC)) NLLIB=$(abspath $(NLLIB))
 .PHONY: $(QUAKE_OBJ)
 $(QUAKE_OBJ):
-	$(MAKE) -C $(QUAKE_DIR) -f Makefile-uefi build/uefi/quake2.o
+	$(MAKE) -C $(QUAKE_DIR) -f Makefile-uefi $(QUAKE_NL) build/uefi/quake2.o
+
+# GL Quake relocatable object (ref_gl + glrast + UEFI GL port).
+.PHONY: $(QUAKE_GL_OBJ)
+$(QUAKE_GL_OBJ):
+	$(MAKE) -C $(QUAKE_DIR) -f Makefile-uefi $(QUAKE_NL) gl
+
+$(RASTER_CUBIN):
+	$(MAKE) -C $(LLM) kernels/raster.cubin
 
 # Convert ELF shared object -> PE32+ EFI application.
 # .got/.got.plt are required because the driver is position-independent.
@@ -181,6 +199,27 @@ $(BUILDDIR)/$(NAME)_quake.img: $(BUILDDIR)/BOOTX64.EFI
 	mcopy -i $@ $(BUILDDIR)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI; \
 	for p in $(QUAKE_PAKS); do mcopy -i $@ "$$p" "::/$$(basename $$p)"; done; \
 	echo "Built $@ (EFI + $(words $(QUAKE_PAKS)) paks)"
+
+# ---- Bootable GL-Quake image: EFI app (built APP=quake-gl) + baseq2 *.pak +
+# raster.cubin at the FAT root. The UEFI GL port reads raster.cubin via
+# gpuos_read_file at startup (glrast_set_cubin). Build with:
+#   make APP=quake-gl quake-gl-img
+# then dd build/gpuos_quake_gl.img to a USB (or boot in QEMU with plenty of -m).
+.PHONY: quake-gl-img
+quake-gl-img: $(BUILDDIR)/$(NAME)_quake_gl.img
+
+$(BUILDDIR)/$(NAME)_quake_gl.img: $(BUILDDIR)/BOOTX64.EFI $(RASTER_CUBIN)
+	@test "$(APP)" = "quake-gl" || { echo "Run as: make APP=quake-gl quake-gl-img" >&2; exit 1; }
+	@test -n "$(QUAKE_PAKS)" || { echo "No paks in $(QUAKE_DIR)/build/baseq2/*.pak" >&2; exit 1; }
+	@sz=$$(( ( $$(cat $(QUAKE_PAKS) | wc -c) + $$(stat -c%s $(RASTER_CUBIN)) + $$(stat -c%s $(BUILDDIR)/BOOTX64.EFI) )/1048576 + 64 )); \
+	echo "Creating $@ ($$sz MiB)"; \
+	dd if=/dev/zero of=$@ bs=1M count=$$sz status=none; \
+	mkfs.vfat -F 32 $@ >/dev/null; \
+	mmd -i $@ ::/EFI ::/EFI/BOOT; \
+	mcopy -i $@ $(BUILDDIR)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI; \
+	mcopy -i $@ $(RASTER_CUBIN) ::/raster.cubin; \
+	for p in $(QUAKE_PAKS); do mcopy -i $@ "$$p" "::/$$(basename $$p)"; done; \
+	echo "Built $@ (EFI + $(words $(QUAKE_PAKS)) paks + raster.cubin)"
 
 # QEMU serial wiring:
 #   COM1 (-serial null)  -> OVMF's own noisy firmware console, discarded

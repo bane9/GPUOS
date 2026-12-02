@@ -10,6 +10,7 @@
  * small integer fd tokens; nv_get_file_private() resolves a token back to its
  * nvfp so REGISTER_FD can link a GPU fd to the control client.
  */
+#include "class/cl0076.h" /* NV01_MEMORY_FRAMEBUFFER_CONSOLE */
 #include "gpuos_host.h"
 #include "nv-ioctl-numbers.h"
 #include "nv-unix-nvos-params-wrappers.h"
@@ -17,6 +18,7 @@
 #include "nv_escape.h"
 #include "nvos.h"
 #include "os/os.h"
+#include "rmapi/rmapi.h"
 
 extern NV_STATUS NV_API_CALL rm_ioctl(nvidia_stack_t *, nv_state_t *, nv_file_private_t *, NvU32,
                                       void *, NvU32);
@@ -46,7 +48,7 @@ typedef struct gpuos_rmh
     NvU64 map_addr;
 } gpuos_rmh;
 
-#define GPUOS_MAXFD 256
+#define GPUOS_MAXFD 512
 static gpuos_rmh *g_fd[GPUOS_MAXFD];
 static int g_nextfd = 3; /* skip 0/1/2 */
 
@@ -149,6 +151,29 @@ void *gpuos_rm_map(void *hv, NvU64 offset, NvU64 size, int prot)
         return 0;
     /* identity-mapped: the kernel/CPU address RM returned is directly usable */
     return (void *)(NvUPtr)(h->map_addr + offset);
+}
+
+/* Allocate the GPU's reserved console/scanout surface (NV01_MEMORY_FRAMEBUFFER_
+ * CONSOLE) into the given client/device. That class is RS_FLAGS_ALLOC_KERNEL_
+ * PRIVILEGED, so the user escape path (privLevel USER_ROOT) is refused; we go
+ * through the internal RMAPI (RMAPI_EXTERNAL_KERNEL: acquires the locks, runs at
+ * kernel privilege). The returned handle lives in the client, so the normal
+ * user-path RM_MAP_MEMORY_DMA can then map it to a GPU VA. */
+int gpuos_rm_alloc_console(NvU32 hClient, NvU32 hDevice, NvU32 *phMem)
+{
+    RM_API *pRmApi = rmapiGetInterface(RMAPI_EXTERNAL_KERNEL);
+    NvHandle h = 0;
+    NV_STATUS s;
+    if (!pRmApi || !pRmApi->Alloc)
+        return -1;
+    s = pRmApi->Alloc(pRmApi, hClient, hDevice, &h, NV01_MEMORY_FRAMEBUFFER_CONSOLE, NULL, 0);
+    if (s != NV_OK)
+    {
+        nv_printf(0, "[gpuos] console alloc (kernel-priv) failed: 0x%x\n", s);
+        return -(int)s;
+    }
+    *phMem = (NvU32)h;
+    return 0;
 }
 
 /* ---- OS hooks RmIoctl depends on ---- */
